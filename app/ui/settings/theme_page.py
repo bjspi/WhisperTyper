@@ -1,10 +1,12 @@
 """Light/dark stylesheet of the settings window, its hotkey badge and play button, and OS colour-scheme tracking."""
+
 from __future__ import annotations
 
 import os
 from typing import Any, Dict
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtWidgets import QApplication, QToolTip
 
 from app.core.constants import APP_DATA_DIR
 from app.core.hotkeys import pretty_hotkey
@@ -27,8 +29,7 @@ class ThemePage(SettingsWindowBase):
         """Show Play, or Stop while the last recording plays."""
         self._playback_active = active
         self.play_button.setIcon(line_icon("stop" if active else "play", self.theme_palette()["menu_icon"]))
-        self.play_button.setToolTip(
-            self.translator.tr("playback_stop_tooltip" if active else "playback_play_tooltip"))
+        self.play_button.setToolTip(self.translator.tr("playback_stop_tooltip" if active else "playback_play_tooltip"))
 
     def theme_palette(self) -> Dict[str, str]:
         """Colours of the active theme (light until the first theme is applied)."""
@@ -48,7 +49,18 @@ class ThemePage(SettingsWindowBase):
         self._apply_prompt_list_icons()
         app = QApplication.instance()
         if isinstance(app, QApplication):
-            app.setStyleSheet(theme.tooltip_stylesheet(dark))
+            # Repolishing the entire application with closed popups still queued for
+            # deletion can crash Qt. Install the metrics once and only recolor tooltips.
+            colors = QToolTip.palette()
+            for role, key in (
+                (QPalette.ColorRole.ToolTipBase, "panel"),
+                (QPalette.ColorRole.ToolTipText, "text"),
+                (QPalette.ColorRole.Mid, "group_border"),
+            ):
+                colors.setColor(role, QColor(self._theme_palette[key]))
+            QToolTip.setPalette(colors)
+            if app.styleSheet() != theme.TOOLTIP_STYLESHEET:
+                app.setStyleSheet(theme.TOOLTIP_STYLESHEET)
         self._replacements_tab.highlighter.set_theme(dark)
         # State colours (incomplete sections, token counter, FFmpeg status) are QSS property
         # selectors and follow the new palette by themselves; only the play icon is tinted by hand.
@@ -59,8 +71,7 @@ class ThemePage(SettingsWindowBase):
     def _apply_prompt_list_icons(self) -> None:
         """Icon-only "+" / "-" below the prompt list, coloured for the active theme."""
         colors = self.theme_palette()
-        for button, color, plus in ((self.post_rp_add_btn, colors["on_accent"], True),
-                                    (self.post_rp_remove_btn, colors["warn"], False)):
+        for button, color, plus in ((self.post_rp_add_btn, colors["on_accent"], True), (self.post_rp_remove_btn, colors["warn"], False)):
             button.setText("")
             button.setIcon(theme.sign_icon(color, plus))
 

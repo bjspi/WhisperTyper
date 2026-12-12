@@ -14,40 +14,106 @@ from PyQt6.QtWidgets import QComboBox, QListView, QStyledItemDelegate, QWidget
 
 #: The floating overlays (recording palette, rephrase buttons, balloons): teal accent.
 OVERLAY_LIGHT: Dict[str, str] = {
-    "bg": "#f5f8fa", "panel": "#ffffff", "panel2": "#eef3f6", "text": "#16212b",
-    "muted": "#5a6b78", "border": "#d6dfe5", "group_border": "#9aa9b4", "field": "#ffffff", "field_border": "#cfd9e0",
-    "accent": "#0e8aa8", "accent_hover": "#0b7690", "accent_press": "#095c74",
-    "on_accent": "#ffffff", "warn": "#cf6a3f", "danger": "#e5484d", "hover": "#eef3f6",
+    "bg": "#f5f8fa",
+    "panel": "#ffffff",
+    "panel2": "#eef3f6",
+    "text": "#16212b",
+    "muted": "#5a6b78",
+    "border": "#d6dfe5",
+    "group_border": "#9aa9b4",
+    "field": "#ffffff",
+    "field_border": "#cfd9e0",
+    "accent": "#0e8aa8",
+    "accent_hover": "#0b7690",
+    "accent_press": "#095c74",
+    "on_accent": "#ffffff",
+    "warn": "#cf6a3f",
+    "danger": "#e5484d",
+    "hover": "#eef3f6",
 }
 
 OVERLAY_DARK: Dict[str, str] = {
-    "bg": "#0e1620", "panel": "#16212c", "panel2": "#1b2733", "text": "#dce6ee",
-    "muted": "#8598a5", "border": "#273744", "group_border": "#627382", "field": "#121c26", "field_border": "#2c3d4a",
-    "accent": "#35c0dd", "accent_hover": "#4fcbe4", "accent_press": "#2aa6c1",
-    "on_accent": "#08222b", "warn": "#e08b4a", "danger": "#ff5a52", "hover": "#1e2b37",
+    "bg": "#0e1620",
+    "panel": "#16212c",
+    "panel2": "#1b2733",
+    "text": "#dce6ee",
+    "muted": "#8598a5",
+    "border": "#273744",
+    "group_border": "#627382",
+    "field": "#121c26",
+    "field_border": "#2c3d4a",
+    "accent": "#35c0dd",
+    "accent_hover": "#4fcbe4",
+    "accent_press": "#2aa6c1",
+    "on_accent": "#08222b",
+    "warn": "#e08b4a",
+    "danger": "#ff5a52",
+    "hover": "#1e2b37",
 }
 
 
 #: The settings window, tray menu and dialogs: soft grey canvas, white cards, one blue accent.
 LIGHT: Dict[str, str] = {
-    "bg": "#f3f5f8", "panel": "#ffffff", "panel2": "#f1f4f8", "text": "#1f2329",
-    "muted": "#6b727c", "border": "#e3e7ed", "group_border": "#e3e7ed", "field": "#ffffff", "field_border": "#cfd5dd",
-    "accent": "#2f7de1", "accent_hover": "#2a72cf", "accent_press": "#2565b8",
-    "on_accent": "#ffffff", "warn": "#cf6a3f", "danger": "#e5484d", "hover": "#edf0f4",
-    "heading": "#15191e", "sidebar": "#eaedf2", "sidebar_border": "#dfe3e9", "nav_text": "#3a4049",
-    "nav_hover": "#e0e5ec", "nav_selected": "#1f5fb8", "menu_bg": "#f9f9fb", "menu_border": "#e0e3e8",
-    "menu_selected": "#e8ebf0", "menu_icon": "#5f6670", "switch_off": "#c5ccd6", "selection": "#bcd5f5",
+    "bg": "#f3f5f8",
+    "panel": "#ffffff",
+    "panel2": "#f1f4f8",
+    "text": "#1f2329",
+    "muted": "#6b727c",
+    "border": "#e3e7ed",
+    "group_border": "#e3e7ed",
+    "field": "#ffffff",
+    "field_border": "#cfd5dd",
+    "accent": "#2f7de1",
+    "accent_hover": "#2a72cf",
+    "accent_press": "#2565b8",
+    "on_accent": "#ffffff",
+    "warn": "#cf6a3f",
+    "danger": "#e5484d",
+    "hover": "#edf0f4",
+    "heading": "#15191e",
+    "sidebar": "#eaedf2",
+    "sidebar_border": "#dfe3e9",
+    "nav_text": "#3a4049",
+    "nav_hover": "#e0e5ec",
+    "nav_selected": "#1f5fb8",
+    "menu_bg": "#f9f9fb",
+    "menu_border": "#e0e3e8",
+    "menu_selected": "#e8ebf0",
+    "menu_icon": "#5f6670",
+    "switch_off": "#c5ccd6",
+    "selection": "#bcd5f5",
     "divider": "#eef1f4",
 }
 
 DARK: Dict[str, str] = {
-    "bg": "#1b1d21", "panel": "#25282d", "panel2": "#2c3036", "text": "#e6e8eb",
-    "muted": "#9aa1ab", "border": "#33373e", "group_border": "#33373e", "field": "#1f2226", "field_border": "#40454d",
-    "accent": "#4c94ef", "accent_hover": "#5ea0f2", "accent_press": "#3d84de",
-    "on_accent": "#ffffff", "warn": "#e08b4a", "danger": "#ff5a52", "hover": "#2f333a",
-    "heading": "#f2f4f6", "sidebar": "#202327", "sidebar_border": "#2d3036", "nav_text": "#c9cdd3",
-    "nav_hover": "#2b2f35", "nav_selected": "#7fb2f5", "menu_bg": "#2b2d31", "menu_border": "#3a3d43",
-    "menu_selected": "#383c43", "menu_icon": "#aeb4bc", "switch_off": "#4a4f57", "selection": "#2f5a91",
+    "bg": "#1b1d21",
+    "panel": "#25282d",
+    "panel2": "#2c3036",
+    "text": "#e6e8eb",
+    "muted": "#9aa1ab",
+    "border": "#33373e",
+    "group_border": "#33373e",
+    "field": "#1f2226",
+    "field_border": "#40454d",
+    "accent": "#4c94ef",
+    "accent_hover": "#5ea0f2",
+    "accent_press": "#3d84de",
+    "on_accent": "#ffffff",
+    "warn": "#e08b4a",
+    "danger": "#ff5a52",
+    "hover": "#2f333a",
+    "heading": "#f2f4f6",
+    "sidebar": "#202327",
+    "sidebar_border": "#2d3036",
+    "nav_text": "#c9cdd3",
+    "nav_hover": "#2b2f35",
+    "nav_selected": "#7fb2f5",
+    "menu_bg": "#2b2d31",
+    "menu_border": "#3a3d43",
+    "menu_selected": "#383c43",
+    "menu_icon": "#aeb4bc",
+    "switch_off": "#4a4f57",
+    "selection": "#2f5a91",
     "divider": "#2e3238",
 }
 
@@ -101,6 +167,7 @@ def is_dark_mode(app: object) -> bool:
     """Best-effort OS dark-mode detection (Qt 6.5 colour scheme, palette fallback)."""
     try:
         from PyQt6.QtCore import Qt
+
         scheme = app.styleHints().colorScheme()  # type: ignore[attr-defined]
         if scheme == Qt.ColorScheme.Dark:
             return True
@@ -110,6 +177,7 @@ def is_dark_mode(app: object) -> bool:
         pass
     try:
         from PyQt6.QtGui import QPalette
+
         col = app.palette().color(QPalette.ColorRole.Window)  # type: ignore[attr-defined]
         return col.lightness() < 128
     except Exception:
@@ -386,49 +454,61 @@ QScrollBar::handle:vertical, QScrollBar::handle:horizontal { border-radius: 3px;
 def _switch_svg(track: str, knob: str, on: bool, opacity: float = 1.0) -> str:
     """SVG string for an on/off switch (34x20) that replaces the checkbox square."""
     knob_x = 24 if on else 10
-    return (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 20' opacity='{opacity}'>"
-            f"<rect x='0.5' y='1' width='33' height='18' rx='9' fill='{track}'/>"
-            f"<circle cx='{knob_x}' cy='10' r='6.5' fill='{knob}'/></svg>")
+    return (
+        f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 20' opacity='{opacity}'>"
+        f"<rect x='0.5' y='1' width='33' height='18' rx='9' fill='{track}'/>"
+        f"<circle cx='{knob_x}' cy='10' r='6.5' fill='{knob}'/></svg>"
+    )
 
 
 def _arrow_svg(color: str, up: bool) -> str:
     """SVG string for a spinbox up/down chevron in the given stroke colour."""
     d = "M2.5 8l3.5-4 3.5 4" if up else "M2.5 4l3.5 4 3.5-4"
-    return (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'>"
-            f"<path fill='none' stroke='{color}' stroke-width='2' stroke-linecap='round' "
-            f"stroke-linejoin='round' d='{d}'/></svg>")
+    return (
+        f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'>"
+        f"<path fill='none' stroke='{color}' stroke-width='2' stroke-linecap='round' "
+        f"stroke-linejoin='round' d='{d}'/></svg>"
+    )
 
 
 def trash_svg(color: str) -> str:
     """SVG string for a trash can (discard) in the given stroke colour."""
-    return (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
-            f"<g fill='none' stroke='{color}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>"
-            f"<path d='M2.75 4.5h10.5M6.25 4.5V2.75h3.5V4.5M4.25 4.5l.6 8.75h6.3l.6-8.75M6.75 7v4M9.25 7v4'/>"
-            f"</g></svg>")
+    return (
+        f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+        f"<g fill='none' stroke='{color}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>"
+        f"<path d='M2.75 4.5h10.5M6.25 4.5V2.75h3.5V4.5M4.25 4.5l.6 8.75h6.3l.6-8.75M6.75 7v4M9.25 7v4'/>"
+        f"</g></svg>"
+    )
 
 
 def restart_svg(color: str) -> str:
     """SVG string for a circular arrow (start over) in the given stroke colour."""
-    return (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
-            f"<g fill='none' stroke='{color}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>"
-            f"<path d='M12.9 9.2A5 5 0 1 1 11.6 4.4'/><path d='M12.25 1.9v2.85H9.4'/>"
-            f"</g></svg>")
+    return (
+        f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+        f"<g fill='none' stroke='{color}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>"
+        f"<path d='M12.9 9.2A5 5 0 1 1 11.6 4.4'/><path d='M12.25 1.9v2.85H9.4'/>"
+        f"</g></svg>"
+    )
 
 
 def pause_svg(color: str) -> str:
     """SVG string for two vertical bars (pause) in the given stroke colour."""
-    return (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
-            f"<g fill='none' stroke='{color}' stroke-width='1.75' stroke-linecap='round'>"
-            f"<path d='M5.75 3.5v9M10.25 3.5v9'/>"
-            f"</g></svg>")
+    return (
+        f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+        f"<g fill='none' stroke='{color}' stroke-width='1.75' stroke-linecap='round'>"
+        f"<path d='M5.75 3.5v9M10.25 3.5v9'/>"
+        f"</g></svg>"
+    )
 
 
 def play_svg(color: str) -> str:
     """SVG string for a right-pointing triangle (resume) in the given stroke colour."""
-    return (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
-            f"<g fill='none' stroke='{color}' stroke-width='1.5' stroke-linejoin='round'>"
-            f"<path d='M5 3.25v9.5L12.75 8z'/>"
-            f"</g></svg>")
+    return (
+        f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+        f"<g fill='none' stroke='{color}' stroke-width='1.5' stroke-linejoin='round'>"
+        f"<path d='M5 3.25v9.5L12.75 8z'/>"
+        f"</g></svg>"
+    )
 
 
 def dictate_as_is_svg(color: str, arrow: str) -> str:
@@ -436,24 +516,28 @@ def dictate_as_is_svg(color: str, arrow: str) -> str:
 
     Drawn after ``resources/icons/dictate_as_is.png`` so it takes the theme's colours.
     """
-    return (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 16'>"
-            f"<rect x='3' y='1.5' width='4' height='8' rx='2' fill='{color}'/>"
-            f"<g fill='none' stroke='{color}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>"
-            f"<path d='M1.25 7.25a3.75 3.75 0 0 0 7.5 0M5 11v2.75M2.75 14h4.5'/>"
-            f"<path d='M17.5 1.75h5l3.25 3.25v8.25a1 1 0 0 1-1 1h-7.25a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1z'/>"
-            f"<path d='M22.5 1.75v3.25h3.25M18.75 8.5h4.5M18.75 11h4.5'/>"
-            f"</g>"
-            f"<path d='M10.5 8h3.75M12.5 6l2 2-2 2' fill='none' stroke='{arrow}' stroke-width='1.75' "
-            f"stroke-linecap='round' stroke-linejoin='round'/>"
-            f"</svg>")
+    return (
+        f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 16'>"
+        f"<rect x='3' y='1.5' width='4' height='8' rx='2' fill='{color}'/>"
+        f"<g fill='none' stroke='{color}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'>"
+        f"<path d='M1.25 7.25a3.75 3.75 0 0 0 7.5 0M5 11v2.75M2.75 14h4.5'/>"
+        f"<path d='M17.5 1.75h5l3.25 3.25v8.25a1 1 0 0 1-1 1h-7.25a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1z'/>"
+        f"<path d='M22.5 1.75v3.25h3.25M18.75 8.5h4.5M18.75 11h4.5'/>"
+        f"</g>"
+        f"<path d='M10.5 8h3.75M12.5 6l2 2-2 2' fill='none' stroke='{arrow}' stroke-width='1.75' "
+        f"stroke-linecap='round' stroke-linejoin='round'/>"
+        f"</svg>"
+    )
 
 
 def move_svg(color: str) -> str:
     """SVG string for a four-way arrow cross (drag to move) in the given stroke colour."""
-    return (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
-            f"<g fill='none' stroke='{color}' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'>"
-            f"<path d='M8 1.75v12.5M1.75 8h12.5M6 3.75l2-2 2 2M6 12.25l2 2 2-2M3.75 6l-2 2 2 2M12.25 6l2 2-2 2'/>"
-            f"</g></svg>")
+    return (
+        f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'>"
+        f"<g fill='none' stroke='{color}' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'>"
+        f"<path d='M8 1.75v12.5M1.75 8h12.5M6 3.75l2-2 2 2M6 12.25l2 2 2-2M3.75 6l-2 2 2 2M12.25 6l2 2-2 2'/>"
+        f"</g></svg>"
+    )
 
 
 def round_combo_popups(root: QWidget) -> None:
@@ -468,8 +552,7 @@ def round_combo_popups(root: QWidget) -> None:
         combo.setItemDelegate(QStyledItemDelegate(combo))
         popup = view.window()
         assert popup is not None  # a view always has a window
-        popup.setWindowFlags(popup.windowFlags() | Qt.WindowType.FramelessWindowHint
-                             | Qt.WindowType.NoDropShadowWindowHint)
+        popup.setWindowFlags(popup.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
         popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
 
@@ -480,6 +563,7 @@ def write_icon_qss(dark: bool, cache_dir: str) -> str:
     sub-controls, so the icons are written to disk and referenced by path.
     """
     import os
+
     os.makedirs(cache_dir, exist_ok=True)
     c = palette(dark)
     suffix = "d" if dark else "l"
@@ -506,47 +590,41 @@ def write_icon_qss(dark: bool, cache_dir: str) -> str:
                 fh.write(svg)
         paths[name] = fp.replace("\\", "/")
     checkbox_qss = f"""
-QCheckBox::indicator {{ image: url({paths['switch_off']}); }}
-QCheckBox::indicator:checked {{ image: url({paths['switch_on']}); }}
-QCheckBox::indicator:disabled {{ image: url({paths['switch_off_disabled']}); }}
-QCheckBox::indicator:checked:disabled {{ image: url({paths['switch_on_disabled']}); }}"""
-    return checkbox_qss + f"""
-QComboBox::down-arrow {{ image: url({paths['down']}); width: 16px; height: 16px; }}
+QCheckBox::indicator {{ image: url({paths["switch_off"]}); }}
+QCheckBox::indicator:checked {{ image: url({paths["switch_on"]}); }}
+QCheckBox::indicator:disabled {{ image: url({paths["switch_off_disabled"]}); }}
+QCheckBox::indicator:checked:disabled {{ image: url({paths["switch_on_disabled"]}); }}"""
+    return (
+        checkbox_qss
+        + f"""
+QComboBox::down-arrow {{ image: url({paths["down"]}); width: 16px; height: 16px; }}
 QSpinBox, QDoubleSpinBox {{ padding-right: 26px; }}
 QSpinBox::up-button, QDoubleSpinBox::up-button {{
     subcontrol-origin: border; subcontrol-position: top right;
-    width: 24px; border-left: 1px solid {c['field_border']};
-    border-bottom: 1px solid {c['field_border']};
-    border-top-right-radius: 8px; background: {c['panel2']};
+    width: 24px; border-left: 1px solid {c["field_border"]};
+    border-bottom: 1px solid {c["field_border"]};
+    border-top-right-radius: 8px; background: {c["panel2"]};
 }}
 QSpinBox::down-button, QDoubleSpinBox::down-button {{
     subcontrol-origin: border; subcontrol-position: bottom right;
-    width: 24px; border-left: 1px solid {c['field_border']};
-    border-bottom-right-radius: 8px; background: {c['panel2']};
+    width: 24px; border-left: 1px solid {c["field_border"]};
+    border-bottom-right-radius: 8px; background: {c["panel2"]};
 }}
 QSpinBox::up-button:hover, QSpinBox::down-button:hover,
-QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{ background: {c['hover']}; }}
-QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({paths['up']}); width: 10px; height: 10px; }}
-QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({paths['down']}); width: 10px; height: 10px; }}
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{ background: {c["hover"]}; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({paths["up"]}); width: 10px; height: 10px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({paths["down"]}); width: 10px; height: 10px; }}
 """
+    )
 
 
-_TOOLTIP_QSS = """
+TOOLTIP_STYLESHEET = """
 QToolTip {
-    background-color: %(panel)s; color: %(text)s;
-    border: 1px solid %(group_border)s; padding: 7px 9px; border-radius: 8px;
+    background-color: palette(tooltip-base); color: palette(tooltip-text);
+    border: 1px solid palette(mid); padding: 7px 9px; border-radius: 8px;
     font-size: 13px; font-weight: normal;
 }
 """
-
-
-def tooltip_stylesheet(dark: bool) -> str:
-    """Tooltip QSS for the whole application.
-
-    Set on the QApplication, not the window: Qt reuses an open tooltip when the pointer moves to
-    the next widget and then drops the window's stylesheet, so its padding would vanish.
-    """
-    return _TOOLTIP_QSS % palette(dark)
 
 
 def build_stylesheet(dark: bool) -> str:
