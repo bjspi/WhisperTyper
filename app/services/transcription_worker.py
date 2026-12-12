@@ -1,4 +1,5 @@
 """Runs one transcription request off the GUI thread."""
+
 from __future__ import annotations
 
 import logging
@@ -30,8 +31,7 @@ class TranscriptionWorker(QObject):
     # Confidence details of the response (see transcription_diagnostics), emitted before ``finished``.
     diagnostics = pyqtSignal(object)
 
-    def __init__(self, request: TranscriptionRequest, timing: Optional[OperationTiming] = None,
-                 tr: Optional[Translate] = None) -> None:
+    def __init__(self, request: TranscriptionRequest, timing: Optional[OperationTiming] = None, tr: Optional[Translate] = None) -> None:
         """Keep the request snapshot, the operation timing and the translation lookup.
 
         Args:
@@ -49,21 +49,28 @@ class TranscriptionWorker(QObject):
         """Execute the transcription and emit ``finished`` or ``error``."""
         self.timing.mark("transcription_worker_start")
         try:
-            text = transcribe(self.request, self.timing, self.tr,
-                              on_compressing=self.compressing.emit, on_transcribing=self.transcribing.emit,
-                              on_diagnostics=self.diagnostics.emit, on_engine_loading=self.engine_loading.emit,
-                              on_splitting=self.splitting.emit, on_part=self.transcribing_part.emit)
+            text = transcribe(
+                self.request,
+                self.timing,
+                self.tr,
+                on_compressing=self.compressing.emit,
+                on_transcribing=self.transcribing.emit,
+                on_diagnostics=self.diagnostics.emit,
+                on_engine_loading=self.engine_loading.emit,
+                on_splitting=self.splitting.emit,
+                on_part=self.transcribing_part.emit,
+            )
         except TranscriptionError as e:
-            self._fail(str(e))
+            self._fail(str(e), e)
             return
         except Exception as e:
-            self._fail(self.tr("transcription_worker_error", error=e))
+            self._fail(self.tr("transcription_worker_error", error=e), e)
             return
         self.timing.mark("transcription_worker_ready")
         self.finished.emit(text)
 
-    def _fail(self, message: str) -> None:
+    def _fail(self, message: str, error: Exception) -> None:
         """Report a failure; the source file is kept so the user can retry."""
-        logging.error(message)
+        logging.error("transcription_failed op=%s error=%s", self.timing.operation_id, type(error.__cause__ or error).__name__)
         self.timing.mark("transcription_failed")
-        self.error.emit(message, self.audio_path)
+        self.error.emit(message[:1600], self.audio_path)

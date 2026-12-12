@@ -5,6 +5,7 @@ transcript check, the saved corrections and the rephrase routing (automatic prom
 trigger words) — only the delivery differs: the caller receives the text instead of having it
 typed. The configuration is read, migrated in memory and never written back.
 """
+
 from __future__ import annotations
 
 import logging
@@ -34,7 +35,7 @@ from app.local_engine.catalog import DEFAULT_SERVER_PORT, settings_from_config
 from app.services.net import proxies_for
 from app.services.rephrasing import RephrasingError, rephrase_text
 from app.services.transcription import TranscriptionError, transcribe
-from app.services.transcription_requests import TranscriptionTarget, build_request, configured_target, sent_prompt
+from app.services.transcription_requests import TranscriptionTarget, build_request, configured_target
 
 #: Hears the progress phases of a transcription: "compressing", "transcribing", "rephrasing".
 PhaseCallback = Callable[[str], None]
@@ -106,9 +107,10 @@ class HeadlessSession:
     # --- Prompts -------------------------------------------------------------------------
     def prompts(self) -> List[SavedPrompt]:
         """The usable prompts (caption and text set) in the order of the settings page."""
-        return [SavedPrompt(number, entry["caption"].strip(), entry["text"].strip(), entry["kind"] == INSTRUCTION,
-                            entry["auto_apply"])
-                for number, entry in enumerate(captioned_transformations(self.config["post_rephrasing_entries"]), 1)]
+        return [
+            SavedPrompt(number, entry["caption"].strip(), entry["text"].strip(), entry["kind"] == INSTRUCTION, entry["auto_apply"])
+            for number, entry in enumerate(captioned_transformations(self.config["post_rephrasing_entries"]), 1)
+        ]
 
     def find_prompt(self, name: str) -> SavedPrompt:
         """The prompt with this number, caption or unique caption start (case and emoji ignored)."""
@@ -170,19 +172,37 @@ class HeadlessSession:
             raise HeadlessError("Transcription is not set up: add an API key in the settings (API keys page).")
         notify = on_phase or _ignore_phase
         timing = OperationTiming("cli_transcription")
-        started = time.monotonic()
-        request = build_request(config, path, self._target(config), self._keys, timing.operation_id)
+        outcome = "transcription_failed"
         try:
-            raw_text = transcribe(request, timing, self._translator.tr,
-                                  on_compressing=lambda _name: notify("compressing"),
-                                  on_transcribing=lambda: notify("transcribing"),
-                                  on_splitting=lambda _name, _parts: notify("compressing"))
+            started = time.monotonic()
+            request = build_request(config, path, self._target(config), self._keys, timing.operation_id)
+            raw_text = transcribe(
+                request,
+                timing,
+                self._translator.tr,
+                on_compressing=lambda _name: notify("compressing"),
+                on_transcribing=lambda: notify("transcribing"),
+                on_splitting=lambda _name, _parts: notify("compressing"),
+            )
+            usable = usable_transcript(raw_text, request.prompt)
+            if usable is None:
+                outcome = "no_speech"
+                raise HeadlessError("No speech recognized.")
+            text, rephrased = self._post_process(usable, config, options, notify)
+            outcome = "ok"
+            return Transcript(
+                file=path,
+                text=text,
+                raw_text=raw_text,
+                model=request.model,
+                language=request.language or AUTO_LANGUAGE,
+                rephrased=rephrased,
+                seconds=round(time.monotonic() - started, 2),
+            )
         except TranscriptionError as error:
             raise HeadlessError(str(error)) from error
-        text, rephrased = self._post_process(raw_text, config, options, notify)
-        return Transcript(file=path, text=text, raw_text=raw_text, model=request.model,
-                          language=request.language or AUTO_LANGUAGE, rephrased=rephrased,
-                          seconds=round(time.monotonic() - started, 2))
+        finally:
+            timing.finish(outcome)
 
     def _config_for(self, options: TranscribeOptions) -> Dict[str, Any]:
         """The saved configuration with this call's language and model."""
@@ -204,12 +224,8 @@ class HeadlessSession:
         address = settings_from_config(config, _ADDRESS_DEVICE, APP_DATA_DIR, port).endpoint
         return TranscriptionTarget(address, LOCAL_TRANSCRIPTION_MODEL, local_wait_s=LOCAL_ENGINE_WAIT_S)
 
-    def _post_process(self, raw_text: str, config: Dict[str, Any], options: TranscribeOptions,
-                      notify: PhaseCallback) -> tuple[str, bool]:
+    def _post_process(self, text: str, config: Dict[str, Any], options: TranscribeOptions, notify: PhaseCallback) -> tuple[str, bool]:
         """The delivered text and whether a chat model rewrote it."""
-        text = usable_transcript(raw_text, sent_prompt(config))
-        if text is None:
-            raise HeadlessError("No speech recognized.")
         if options.raw:
             return text, False
         if config["replacements_enabled"]:
@@ -236,8 +252,7 @@ def _compile_replacements(config: Dict[str, Any]) -> Replacements:
     try:
         return Replacements(config["replacements_rules"])
     except ReplacementError as error:
-        logging.warning("Correction rule %s is invalid; corrections are off until it is fixed in the settings.",
-                        error.line)
+        logging.warning("Correction rule %s is invalid; corrections are off until it is fixed in the settings.", error.line)
         return Replacements("")
 
 

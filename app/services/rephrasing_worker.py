@@ -4,6 +4,7 @@ Self-contained by design: the caller snapshots all API settings on the GUI threa
 passes plain values in, so the worker never touches the live config dict (or any other
 app state) from its thread.
 """
+
 from __future__ import annotations
 
 import logging
@@ -78,9 +79,9 @@ class RephrasingWorker(QObject):
                 timing=self.timing,
             )
         except Exception as e:
-            logging.error("Rephrasing request failed: %s", e)
+            logging.error("rephrase_failed op=%s error=%s", self.timing.operation_id, type(e.__cause__ or e).__name__)
             self.timing.mark("rephrase_failed")
-            self.error.emit(str(e))
+            self.error.emit(str(e)[:1600])
             return
 
         if rephrased_text:

@@ -5,6 +5,7 @@ rephrasing, the floating-window transformations, and the settings connection tes
 pass explicit values (snapshotted from the config on the GUI thread), so this stays safe to
 run from any worker thread.
 """
+
 from __future__ import annotations
 
 import logging
@@ -14,7 +15,6 @@ import httpx
 
 from app.core.api_keys import auth_headers
 from app.core.models import rephrasing_supports_temperature
-from app.core.redaction import redact_for_log
 from app.core.timing import NO_TIMING, OperationTiming
 from app.services.http_transport import TimeoutValue, request
 from app.services.net import format_api_error
@@ -75,28 +75,22 @@ def rephrase_text(
     if context:
         # Prepend context to the user prompt for better visibility by the model.
         final_user_prompt = (
-            "Use the following context if relevant:\n---CONTEXT---\n"
-            f"{context}\n---END CONTEXT---\n\nUser instruction: {user_prompt}"
+            f"Use the following context if relevant:\n---CONTEXT---\n{context}\n---END CONTEXT---\n\nUser instruction: {user_prompt}"
         )
     messages.append({"role": "user", "content": final_user_prompt})
 
     data: Dict[str, Any] = {"model": model, "messages": messages}
     if rephrasing_supports_temperature(model):
         data["temperature"] = temperature
-    log_data = {**data, "messages": [
-        {**m, "content": redact_for_log(m.get("content", ""))} for m in messages
-    ]}
-    logging.debug(f"Rephrasing request data: {log_data}")
-
     try:
         timing.mark("rephrase_request_start")
-        response = request("POST", api_url, timing=timing, stage="rephrase", headers=headers, json=data,
-                           timeout=timeout, proxies=proxies)
+        response = request("POST", api_url, timing=timing, stage="rephrase", headers=headers, json=data, timeout=timeout, proxies=proxies)
         timing.mark("rephrase_response_received")
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
         raise RephrasingError(f"Rephrasing API request failed: {e}") from e
 
     if not response.is_success:
+        logging.warning("rephrase_failed op=%s status=%s", timing.operation_id, response.status_code)
         raise RephrasingError(f"Rephrasing API request failed:\n{format_api_error(response)}")
 
     try:
@@ -107,8 +101,11 @@ def rephrase_text(
     choices = result.get("choices") if isinstance(result, dict) else None
     if not choices:
         raise RephrasingError("Rephrasing API answered with an empty response (no choices).")
-    message = (choices[0] or {}).get("message") or {}
-    reply = str(message.get("content") or "").strip()
+    if not isinstance(choices, list) or not isinstance(choices[0], dict):
+        raise RephrasingError("Invalid rephrasing response (choices).")
+    message = choices[0].get("message")
+    if not isinstance(message, dict) or "content" not in message or not isinstance(message["content"], (str, type(None))):
+        raise RephrasingError("Invalid rephrasing response (message).")
+    reply = (message["content"] or "").strip()
     timing.mark("rephrase_response_parsed")
-    logging.info(f"Rephrasing result: {redact_for_log(reply)}")
     return reply

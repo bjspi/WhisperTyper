@@ -5,6 +5,7 @@ word; OpenAI's GPT transcription models return a log-probability per token, whic
 words here. Log-probabilities are natural logs: 0 means certain, more negative means less sure.
 No Qt here.
 """
+
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -20,29 +21,37 @@ def extract(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _from_verbose(payload: Dict[str, Any]) -> Dict[str, Any]:
-    segments = [{
-        "start": s.get("start"), "end": s.get("end"), "text": s.get("text", ""),
-        "avg_logprob": s.get("avg_logprob"), "no_speech_prob": s.get("no_speech_prob"),
-        "compression_ratio": s.get("compression_ratio"), "temperature": s.get("temperature"),
-    } for s in payload["segments"]]
-    words = [{"word": w.get("word", ""), "start": w.get("start"), "end": w.get("end")}
-             for w in payload.get("words") or []]
-    weighted = [(s["avg_logprob"], max(0.0, (s["end"] or 0) - (s["start"] or 0))) for s in segments
-                if isinstance(s["avg_logprob"], (int, float))]
+    segments = [
+        {
+            "start": s.get("start"),
+            "end": s.get("end"),
+            "text": s.get("text", ""),
+            "avg_logprob": s.get("avg_logprob"),
+            "no_speech_prob": s.get("no_speech_prob"),
+            "compression_ratio": s.get("compression_ratio"),
+            "temperature": s.get("temperature"),
+        }
+        for s in payload["segments"]
+    ]
+    words = [{"word": w.get("word", ""), "start": w.get("start"), "end": w.get("end")} for w in payload.get("words") or []]
+    weighted = [
+        (s["avg_logprob"], max(0.0, (s["end"] or 0) - (s["start"] or 0))) for s in segments if isinstance(s["avg_logprob"], (int, float))
+    ]
     total = sum(weight for _lp, weight in weighted)
     summary: Dict[str, Any] = {
         "source": "verbose_json",
-        "duration": payload.get("duration"),
+        "duration": payload.get("duration") if isinstance(payload.get("duration"), (float, int)) else None,
         "segments": len(segments),
         "words": len(words) if words else len(payload.get("text", "").split()),
         # Weighted by segment duration, so a short garbled segment does not hide in a long good one.
-        "avg_logprob": _round(sum(lp * w for lp, w in weighted) / total if total
-                              else _mean([lp for lp, _w in weighted])),
+        "avg_logprob": _round(sum(lp * w for lp, w in weighted) / total if total else _mean([lp for lp, _w in weighted])),
         "min_segment_logprob": _round(min((lp for lp, _w in weighted), default=None)),
-        "max_no_speech_prob": _round(max((s["no_speech_prob"] for s in segments
-                                          if isinstance(s["no_speech_prob"], (int, float))), default=None)),
-        "max_compression_ratio": _round(max((s["compression_ratio"] for s in segments
-                                             if isinstance(s["compression_ratio"], (int, float))), default=None)),
+        "max_no_speech_prob": _round(
+            max((s["no_speech_prob"] for s in segments if isinstance(s["no_speech_prob"], (int, float))), default=None)
+        ),
+        "max_compression_ratio": _round(
+            max((s["compression_ratio"] for s in segments if isinstance(s["compression_ratio"], (int, float))), default=None)
+        ),
     }
     return {"summary": summary, "segments": segments, "words": words}
 

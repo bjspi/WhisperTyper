@@ -3,9 +3,9 @@
 Runs on a worker thread; progress phases and user-facing errors are reported through the
 caller's callbacks and translation lookup, so this module needs no Qt.
 """
+
 from __future__ import annotations
 
-import json
 import logging
 import os
 import queue
@@ -21,7 +21,6 @@ from app.audio.aac_encoder import available_aac_bitrates, encode_wav_to_aac
 from app.core import audio_formats
 from app.core.api_keys import auth_headers
 from app.core.models import transcription_form_fields
-from app.core.redaction import LOG_REDACTION_STATE, redact_for_log
 from app.core.rephrase_routing import usable_transcript
 from app.core.textutil import clean_model_name
 from app.core.timing import OperationTiming
@@ -120,6 +119,17 @@ class _Upload:
     size: int
 
 
+class UploadThread(threading.Thread):
+    """A hedge or quality pass may outlive its coordinator and keep the transport busy."""
+
+    source: str = ""
+
+    @classmethod
+    def active(cls, source: Optional[str] = None) -> bool:
+        """Check for a running attempt, optionally restricted to one source."""
+        return any(isinstance(thread, cls) and (source is None or thread.source == source) for thread in threading.enumerate())
+
+
 class _TempUpload:
     """A temporary upload read by one or more requests; the last one to finish removes it."""
 
@@ -146,12 +156,18 @@ class _TempUpload:
 _Outcome = Tuple[Optional[Tuple[str, Optional[Dict[str, Any]]]], Optional[Exception]]
 
 
-def transcribe(req: TranscriptionRequest, timing: OperationTiming, tr: Translate, *,
-               on_compressing: Callable[[str], None], on_transcribing: Callable[[], None],
-               on_diagnostics: Optional[Callable[[Dict[str, Any]], None]] = None,
-               on_engine_loading: Optional[Callable[[], None]] = None,
-               on_splitting: Optional[Callable[[str, int], None]] = None,
-               on_part: Optional[Callable[[int, int], None]] = None) -> str:
+def transcribe(
+    req: TranscriptionRequest,
+    timing: OperationTiming,
+    tr: Translate,
+    *,
+    on_compressing: Callable[[str], None],
+    on_transcribing: Callable[[], None],
+    on_diagnostics: Optional[Callable[[Dict[str, Any]], None]] = None,
+    on_engine_loading: Optional[Callable[[], None]] = None,
+    on_splitting: Optional[Callable[[str, int], None]] = None,
+    on_part: Optional[Callable[[int, int], None]] = None,
+) -> str:
     """Upload ``req.audio_path`` and return the transcription text.
 
     ``on_engine_loading`` is called once if the local engine is not ready yet (model loading);
@@ -174,8 +190,11 @@ def transcribe(req: TranscriptionRequest, timing: OperationTiming, tr: Translate
     results: List[Tuple[str, Optional[Dict[str, Any]]]] = []
     try:
         with timing.span("upload_prepare"):
-            uploads = ([_prepare_recording(req, timing, tr, on_compressing)] if req.recording_format is not None
-                       else _prepare_file(req, on_compressing, on_splitting))
+            uploads = (
+                [_prepare_recording(req, timing, tr, on_compressing)]
+                if req.recording_format is not None
+                else _prepare_file(req, on_compressing, on_splitting)
+            )
         # Owned right away, so a failed wait for the local engine removes them too.
         temps = [_TempUpload(upload.temp) for upload in uploads]
         if req.local_engine_wait_s > 0:
@@ -189,12 +208,15 @@ def transcribe(req: TranscriptionRequest, timing: OperationTiming, tr: Translate
             elif upload.temp is not None:
                 on_transcribing()
             results.append(_transcribe_upload(req, upload, temp, timing, tr))
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError, RuntimeError) as error:
+        logging.warning("transcription_failed op=%s error=%s", timing.operation_id, type(error).__name__)
+        detail = str(error)[:1200] or type(error).__name__
+        raise TranscriptionError(tr("transcription_worker_error", error=detail)) from error
     finally:
         # Remove only the temporary uploads; the original recording/file stays for retries.
         for temp in temps:
             temp.release()
-    averages = [average for average in (_average_logprob(details) for _text, details in results)
-                if average is not None]
+    averages = [average for average in (_average_logprob(details) for _text, details in results) if average is not None]
     if averages:
         timing.notes["avg_logprob"] = sum(averages) / len(averages)
     if req.diagnostics:
@@ -208,8 +230,9 @@ def transcribe(req: TranscriptionRequest, timing: OperationTiming, tr: Translate
     return text
 
 
-def _transcribe_upload(req: TranscriptionRequest, upload: _Upload, temp: _TempUpload, timing: OperationTiming,
-                       tr: Translate) -> Tuple[str, Optional[Dict[str, Any]]]:
+def _transcribe_upload(
+    req: TranscriptionRequest, upload: _Upload, temp: _TempUpload, timing: OperationTiming, tr: Translate
+) -> Tuple[str, Optional[Dict[str, Any]]]:
     """Send one upload, with the configured second transcription; its text and confidence details."""
     if req.second_pass == "always":
         # The parallel second transcription may still be sending the file after a confident first
@@ -232,8 +255,7 @@ def _join_parts(texts: List[str], prompt: str) -> str:
     return " ".join(text.strip() for text in usable if text and text.strip())
 
 
-def _wait_for_local_engine(req: TranscriptionRequest, tr: Translate,
-                           on_loading: Optional[Callable[[], None]] = None) -> bool:
+def _wait_for_local_engine(req: TranscriptionRequest, tr: Translate, on_loading: Optional[Callable[[], None]] = None) -> bool:
     """Block until the local engine reports "ready"; still not ready at the deadline is a user-facing error.
 
     The engine may have been started for this very recording (on demand, after an idle unload,
@@ -253,6 +275,8 @@ def _wait_for_local_engine(req: TranscriptionRequest, tr: Translate,
             status = str(body.get("status", "starting")) if isinstance(body, dict) else "starting"
         except (httpx.HTTPError, ValueError):
             status = "starting"
+        if status not in ("ready", "starting", "downloading", "loading", "error"):
+            status = "unknown"
         if status == "ready":
             return waited
         if not waited and on_loading is not None:
@@ -279,25 +303,29 @@ def _doubtful(req: TranscriptionRequest, text: str, details: Optional[Dict[str, 
     average = _average_logprob(details)
     if details is None or average == 0.0:
         return False
-    return not text.strip() or (average is not None and average < req.second_pass_threshold)
+    return usable_transcript(text, req.prompt) is None or (average is not None and average < req.second_pass_threshold)
 
 
 def _second_pass(req: TranscriptionRequest, upload: _Upload, timing: OperationTiming, tr: Translate) -> _Outcome:
     """Send the second transcription; it has its own timing (and no hedge), so the first one's stays clean."""
     second_timing = OperationTiming("second_pass")
     timing.mark("transcription_second_pass_start")
-    logging.info("transcription_second_pass op=%s started mode=%s second_op=%s prompt=%s", timing.operation_id,
-                 req.second_pass, second_timing.operation_id, redact_for_log(req.second_pass_prompt) or "none")
-    second = replace(req, prompt=req.second_pass_prompt, api_key=req.second_pass_api_key or req.api_key,
-                     hedge_api_key=None)
+    logging.info(
+        "transcription_second_pass op=%s started mode=%s second_op=%s", timing.operation_id, req.second_pass, second_timing.operation_id
+    )
+    second = replace(req, prompt=req.second_pass_prompt, api_key=req.second_pass_api_key or req.api_key, hedge_api_key=None)
     try:
         text, payload = _send(second, upload, second_timing, tr)
         details = _details(payload, timing)
-        logging.info("transcription_second_pass op=%s finished avg_logprob=%s words=%s", timing.operation_id,
-                     _average_logprob(details), len(text.split()))
+        logging.info(
+            "transcription_second_pass op=%s finished avg_logprob=%s words=%s",
+            timing.operation_id,
+            _average_logprob(details),
+            len(text.split()),
+        )
     except Exception as error:
         second_timing.finish("transcription_failed")
-        logging.warning("transcription_second_pass op=%s failed error=%s", timing.operation_id, error)
+        logging.warning("transcription_second_pass op=%s failed error=%s", timing.operation_id, type(error).__name__)
         return None, error
     second_timing.finish("ok")
     return (text, details), None
@@ -308,12 +336,13 @@ def _details(payload: Dict[str, Any], timing: OperationTiming) -> Optional[Dict[
     try:
         return transcription_diagnostics.extract(payload)
     except Exception as error:
-        logging.warning("transcription_diagnostics op=%s unreadable details error=%r", timing.operation_id, error)
+        logging.warning("transcription_diagnostics op=%s unreadable details error=%r", timing.operation_id, type(error).__name__)
         return None
 
 
-def _transcribe_twice(req: TranscriptionRequest, upload: _Upload, timing: OperationTiming,
-                      tr: Translate, on_second_done: Callable[[], None]) -> Tuple[str, Optional[Dict[str, Any]]]:
+def _transcribe_twice(
+    req: TranscriptionRequest, upload: _Upload, timing: OperationTiming, tr: Translate, on_second_done: Callable[[], None]
+) -> Tuple[str, Optional[Dict[str, Any]]]:
     """Send both transcriptions at once; wait for the second only when the first is doubtful or fails.
 
     ``on_second_done`` runs on the second request's thread once it no longer reads the upload.
@@ -329,27 +358,49 @@ def _transcribe_twice(req: TranscriptionRequest, upload: _Upload, timing: Operat
             # The first request may wait for this queue: it gets an outcome, whatever happened here.
             second.put(outcome)
 
-    threading.Thread(target=run_second, name="TranscriptionSecondPass", daemon=True).start()
+    reader = UploadThread(target=run_second, name="TranscriptionSecondPass", daemon=True)
+    reader.source = upload.path
+    try:
+        reader.start()
+    except RuntimeError:
+        on_second_done()
+        raise
     try:
         text, payload = _send(req, upload, timing, tr)
     except Exception as error:
         result, _second_error = second.get()
-        if result is None:
+        if result is None or usable_transcript(result[0], req.second_pass_prompt) is None:
             raise
-        logging.info("transcription_second_pass op=%s chosen=second reason=first_failed error=%s",
-                     timing.operation_id, error)
+        logging.info(
+            "transcription_second_pass op=%s chosen=second reason=first_failed error=%s", timing.operation_id, type(error).__name__
+        )
         timing.notes["second_pass"] = "second"
-        info: Dict[str, Any] = {"mode": req.second_pass, "prompt": req.second_pass_prompt, "chosen": "second",
-                                "first": {"error": str(error)}, "second": _side(*result)}
+        info: Dict[str, Any] = {
+            "mode": req.second_pass,
+            "prompt": req.second_pass_prompt,
+            "chosen": "second",
+            "first": {"error": type(error).__name__},
+            "second": _side(*result),
+        }
         return result[0], {**(result[1] or _NO_DETAILS), "second_pass": info}
     details = _details(payload, timing)
     if not _doubtful(req, text, details):
         # Confident: deliver now; the second request finishes (and is logged) in the background.
-        logging.info("transcription_second_pass op=%s chosen=first reason=confident avg_logprob=%s threshold=%s",
-                     timing.operation_id, _average_logprob(details), req.second_pass_threshold)
+        logging.info(
+            "transcription_second_pass op=%s chosen=first reason=confident avg_logprob=%s threshold=%s",
+            timing.operation_id,
+            _average_logprob(details),
+            req.second_pass_threshold,
+        )
         timing.notes["second_pass"] = "first"
-        info = {"mode": req.second_pass, "threshold": req.second_pass_threshold, "prompt": req.second_pass_prompt,
-                "chosen": "first", "first": _side(text, details), "second": "not awaited"}
+        info = {
+            "mode": req.second_pass,
+            "threshold": req.second_pass_threshold,
+            "prompt": req.second_pass_prompt,
+            "chosen": "first",
+            "first": _side(text, details),
+            "second": "not awaited",
+        }
         return text, {**(details or _NO_DETAILS), "second_pass": info}
     return _choose(req, timing, text, details, second.get())
 
@@ -363,8 +414,9 @@ def _side(text: str, details: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {"text": text, "summary": details["summary"] if details else None}
 
 
-def _choose(req: TranscriptionRequest, timing: OperationTiming, text: str, details: Optional[Dict[str, Any]],
-            outcome: _Outcome) -> Tuple[str, Optional[Dict[str, Any]]]:
+def _choose(
+    req: TranscriptionRequest, timing: OperationTiming, text: str, details: Optional[Dict[str, Any]], outcome: _Outcome
+) -> Tuple[str, Optional[Dict[str, Any]]]:
     """Pick between a doubtful first result and the second one; the details carry a ``second_pass`` entry.
 
     An empty first result loses only to a second text that is confident itself and not likely
@@ -374,50 +426,53 @@ def _choose(req: TranscriptionRequest, timing: OperationTiming, text: str, detai
     """
     result, error = outcome
     first_average = _average_logprob(details)
-    info: Dict[str, Any] = {"mode": req.second_pass, "threshold": req.second_pass_threshold,
-                            "prompt": req.second_pass_prompt, "first": _side(text, details)}
+    info: Dict[str, Any] = {
+        "mode": req.second_pass,
+        "threshold": req.second_pass_threshold,
+        "prompt": req.second_pass_prompt,
+        "first": _side(text, details),
+    }
     if result is None:
-        info.update(chosen="first", error=str(error))
+        info.update(chosen="first", error=type(error).__name__)
         timing.notes["second_pass"] = "failed"
         logging.info("transcription_second_pass op=%s chosen=first reason=second_failed", timing.operation_id)
         return text, {**(details or _NO_DETAILS), "second_pass": info}
     second_text, second_details = result
     second_average = _average_logprob(second_details)
     info["second"] = _side(second_text, second_details)
-    echoed = bool(req.second_pass_prompt.strip()) and second_text.strip().lower() == req.second_pass_prompt.strip().lower()
-    if not second_text.strip() or echoed:
+    if usable_transcript(second_text, req.second_pass_prompt) is None:
         better = False
-    elif not text.strip():
+    elif usable_transcript(text, req.prompt) is None:
         no_speech = second_details["summary"].get("max_no_speech_prob") if second_details else None
-        better = (second_average is not None and second_average >= req.second_pass_threshold
-                  and not (isinstance(no_speech, (int, float)) and no_speech >= _NO_SPEECH_LIMIT))
+        better = (
+            second_average is not None
+            and second_average >= req.second_pass_threshold
+            and not (isinstance(no_speech, (int, float)) and no_speech >= _NO_SPEECH_LIMIT)
+        )
     else:
         better = first_average is None or (second_average is not None and second_average > first_average)
     info["chosen"] = "second" if better else "first"
     timing.notes["second_pass"] = info["chosen"]
-    logging.info("transcription_second_pass op=%s chosen=%s reason=first_doubtful first_avg_logprob=%s "
-                 "second_avg_logprob=%s threshold=%s first_empty=%s", timing.operation_id, info["chosen"],
-                 first_average, second_average, req.second_pass_threshold, not text.strip())
+    logging.info(
+        "transcription_second_pass op=%s chosen=%s reason=first_doubtful first_avg_logprob=%s "
+        "second_avg_logprob=%s threshold=%s first_empty=%s",
+        timing.operation_id,
+        info["chosen"],
+        first_average,
+        second_average,
+        req.second_pass_threshold,
+        not text.strip(),
+    )
     chosen_text, chosen_details = (second_text, second_details) if better else (text, details)
     return chosen_text, {**(chosen_details or _NO_DETAILS), "second_pass": info}
 
 
 def _log_diagnostics(details: Optional[Dict[str, Any]], timing: OperationTiming) -> None:
-    """Log the confidence summary (and, unredacted, the words)."""
+    """Log numeric confidence metrics only."""
     if details is None:
         logging.info("transcription_diagnostics op=%s available=false", timing.operation_id)
         return
-    logging.info("transcription_diagnostics op=%s %s", timing.operation_id,
-                 transcription_diagnostics.summary_line(details))
-    for segment in details["segments"]:
-        logging.debug("transcription_diagnostics op=%s segment=%s-%s avg_logprob=%s no_speech_prob=%s "
-                      "compression_ratio=%s text=%s", timing.operation_id, segment["start"], segment["end"],
-                      segment["avg_logprob"], segment["no_speech_prob"], segment["compression_ratio"],
-                      redact_for_log(segment["text"]))
-    if not LOG_REDACTION_STATE.get("enabled", True):
-        # Word by word only without redaction: the words are the transcript.
-        logging.debug("transcription_diagnostics op=%s words=%s", timing.operation_id,
-                      json.dumps(details["words"], ensure_ascii=False))
+    logging.info("transcription_diagnostics op=%s %s", timing.operation_id, transcription_diagnostics.summary_line(details))
 
 
 def _remove(path: str) -> None:
@@ -425,11 +480,10 @@ def _remove(path: str) -> None:
     try:
         os.remove(path)
     except OSError as cleanup_err:
-        logging.debug(f"Could not remove extracted temp file: {cleanup_err}")
+        logging.debug("temp_cleanup_failed error=%s", type(cleanup_err).__name__)
 
 
-def _prepare_recording(req: TranscriptionRequest, timing: OperationTiming, tr: Translate,
-                       on_compressing: Callable[[str], None]) -> _Upload:
+def _prepare_recording(req: TranscriptionRequest, timing: OperationTiming, tr: Translate, on_compressing: Callable[[str], None]) -> _Upload:
     """Upload a retained WAV as-is or as AAC; compress it with ffmpeg only above the limit."""
     if req.recording_format not in RECORDING_FORMATS:
         raise TranscriptionError(tr("recording_format_unsupported"))
@@ -457,9 +511,14 @@ def _prepare_recording(req: TranscriptionRequest, timing: OperationTiming, tr: T
         if upload.temp:
             _remove(upload.temp)
         raise TranscriptionError(tr("recording_encode_empty"))
-    logging.info("recording_upload op=%s format=%s bitrate_kbps=%s source_bytes=%s upload_bytes=%s",
-                 timing.operation_id, recording_format,
-                 req.recording_bitrate_kbps if recording_format == "aac" else "pcm", source_size, upload.size)
+    logging.info(
+        "recording_upload op=%s format=%s bitrate_kbps=%s source_bytes=%s upload_bytes=%s",
+        timing.operation_id,
+        recording_format,
+        req.recording_bitrate_kbps if recording_format == "aac" else "pcm",
+        source_size,
+        upload.size,
+    )
     if upload.size <= req.max_upload_bytes:
         return upload
 
@@ -472,31 +531,36 @@ def _prepare_recording(req: TranscriptionRequest, timing: OperationTiming, tr: T
     on_compressing(os.path.basename(req.audio_path))
     with timing.span("audio_compress"):
         compressed, compressed_temp = ffmpeg.prepare_upload(
-            ffmpeg_path, req.audio_path, transcode_source=False,
-            max_bytes=req.max_upload_bytes, min_bitrate_kbps=req.min_bitrate_kbps)
+            ffmpeg_path, req.audio_path, transcode_source=False, max_bytes=req.max_upload_bytes, min_bitrate_kbps=req.min_bitrate_kbps
+        )
     size = os.path.getsize(compressed)
     logging.info("recording_upload op=%s compressed=ffmpeg upload_bytes=%s", timing.operation_id, size)
     return _Upload(compressed, compressed_temp, size)
 
 
-def _prepare_file(req: TranscriptionRequest, on_compressing: Callable[[str], None],
-                  on_splitting: Optional[Callable[[str, int], None]]) -> List[_Upload]:
+def _prepare_file(
+    req: TranscriptionRequest, on_compressing: Callable[[str], None], on_splitting: Optional[Callable[[str, int], None]]
+) -> List[_Upload]:
     """Picked files: extract a video's audio, convert rejected audio formats, compress or split above the limit."""
     transcode = bool(req.ffmpeg_path) and audio_formats.is_transcoded(req.audio_path)
-    parts = ffmpeg.upload_parts(req.ffmpeg_path, req.audio_path, transcode_source=transcode,
-                                max_bytes=req.max_upload_bytes, min_bitrate_kbps=req.min_bitrate_kbps)
+    parts = ffmpeg.upload_parts(
+        req.ffmpeg_path, req.audio_path, transcode_source=transcode, max_bytes=req.max_upload_bytes, min_bitrate_kbps=req.min_bitrate_kbps
+    )
     if req.ffmpeg_path and parts > 1:
         if on_splitting is not None:
             on_splitting(os.path.basename(req.audio_path), parts)
-        paths = ffmpeg.split_upload(req.ffmpeg_path, req.audio_path, parts=parts,
-                                    max_bytes=req.max_upload_bytes, min_bitrate_kbps=req.min_bitrate_kbps)
+        paths = ffmpeg.split_upload(
+            req.ffmpeg_path, req.audio_path, parts=parts, max_bytes=req.max_upload_bytes, min_bitrate_kbps=req.min_bitrate_kbps
+        )
         return [_Upload(path, path, _file_size(path)) for path in paths]
     if not transcode and _file_size(req.audio_path) > req.max_upload_bytes:
         on_compressing(os.path.basename(req.audio_path))
     path, temp = ffmpeg.prepare_upload(
-        req.ffmpeg_path, req.audio_path,
+        req.ffmpeg_path,
+        req.audio_path,
         transcode_source=transcode,
-        max_bytes=req.max_upload_bytes, min_bitrate_kbps=req.min_bitrate_kbps,
+        max_bytes=req.max_upload_bytes,
+        min_bitrate_kbps=req.min_bitrate_kbps,
     )
     return [_Upload(path, temp, _file_size(path))]
 
@@ -518,66 +582,74 @@ def _timeouts(upload_size: int) -> Tuple[float, float]:
 def _send(req: TranscriptionRequest, upload: _Upload, timing: OperationTiming, tr: Translate) -> _Parsed:
     """POST the multipart request and return the transcription text with the response body."""
     model = clean_model_name(req.model)
-    data = transcription_form_fields(model, req.prompt, req.temperature, req.language.lower() if req.language else "",
-                                     req.wants_details)
-    log_data = dict(data)
-    if "prompt" in log_data:
-        log_data["prompt"] = redact_for_log(log_data["prompt"])
-    logging.debug(f"Request data: {log_data}")
-
+    data = transcription_form_fields(model, req.prompt, req.temperature, req.language.lower() if req.language else "", req.wants_details)
     send_timeout, read_timeout = _timeouts(upload.size)
     content_type = audio_formats.upload_content_type(upload.path)
     filename = audio_formats.upload_filename(upload.path)
-    if req.hedge_api_key is not None:
+    # Hedging buffers the upload. Large custom-provider files keep streaming from disk.
+    if req.hedge_api_key is not None and upload.size <= 100 * 1024 * 1024:
         return _send_hedged(req, upload, timing, tr, data, filename, content_type, (send_timeout, read_timeout))
-    with open(upload.path, 'rb') as audio_file:
+    with open(upload.path, "rb") as audio_file:
         files = {"file": (filename, audio_file, content_type)}
-        logging.debug(f"Sending POST request to API with file {files['file'][0]} "
-                      f"({upload.size / (1024 * 1024):.1f} MB, send timeout {send_timeout:.0f}s)")
+        logging.debug(
+            f"Sending POST request to API with file {files['file'][0]} "
+            f"({upload.size / (1024 * 1024):.1f} MB, send timeout {send_timeout:.0f}s)"
+        )
         timing.mark("transcription_request_start")
         response = request(
-            "POST", req.api_endpoint, timing=timing, stage="transcription",
-            headers=auth_headers(req.api_key), files=files, data=data,
-            proxies=req.proxies, timeout=(send_timeout, read_timeout),
+            "POST",
+            req.api_endpoint,
+            timing=timing,
+            stage="transcription",
+            headers=auth_headers(req.api_key),
+            files=files,
+            data=data,
+            proxies=req.proxies,
+            timeout=(send_timeout, read_timeout),
         )
         # The transport returns only after reading the complete response body.
         timing.mark("transcription_response_received")
 
-    transcription, payload = _parse(response, tr)
+    transcription, payload = _parse(response, tr, timing)
     timing.mark("transcription_response_parsed")
-    logging.info(f"Transcription result: {redact_for_log(transcription)}")
     return transcription, payload
 
 
-def _parse(response: httpx.Response, tr: Translate) -> _Parsed:
+def _parse(response: httpx.Response, tr: Translate, timing: OperationTiming) -> _Parsed:
     """The text and JSON body of a complete response; any non-200 status is a user-facing error."""
     if response.status_code != 200:
-        raise TranscriptionError(tr("transcription_api_error", status=response.status_code,
-                                    details=api_error_details(response)))
+        logging.warning("transcription_failed op=%s status=%s", timing.operation_id, response.status_code)
+        raise TranscriptionError(tr("transcription_api_error", status=response.status_code, details=api_error_details(response)))
     payload = response.json()
-    if not isinstance(payload, dict):
-        raise TranscriptionError(tr("transcription_api_error", status=response.status_code,
-                                    details=api_error_details(response)))
+    if not isinstance(payload, dict) or "text" not in payload or not isinstance(payload["text"], (str, type(None))):
+        raise TranscriptionError(tr("transcription_api_error", status=response.status_code, details=api_error_details(response)))
     # A server may send "text": null; the rest of the pipeline works with strings.
     text = payload.get("text")
     return (text if isinstance(text, str) else ""), payload
 
 
-def hedge_thresholds(upload_bytes: int, response_wait_s: float = DEFAULT_HEDGE_RESPONSE_WAIT_S,
-                     audio_bytes: Optional[int] = None) -> Tuple[float, float]:
+def hedge_thresholds(
+    upload_bytes: int, response_wait_s: float = DEFAULT_HEDGE_RESPONSE_WAIT_S, audio_bytes: Optional[int] = None
+) -> Tuple[float, float]:
     """(upload budget, response wait after the upload) before a second attempt starts, in seconds.
 
     The server's time grows with the audio's length, so the response wait scales with
     ``audio_bytes`` (the retained WAV of a recording uploaded as compressed AAC), else the upload.
     """
     megabytes = (upload_bytes if audio_bytes is None else max(upload_bytes, audio_bytes)) / (1024 * 1024)
-    return (max(_HEDGE_UPLOAD_MIN_S, upload_bytes / _HEDGE_UPLOAD_BYTES_PER_S),
-            response_wait_s + megabytes * _HEDGE_RESPONSE_S_PER_MB)
+    return (max(_HEDGE_UPLOAD_MIN_S, upload_bytes / _HEDGE_UPLOAD_BYTES_PER_S), response_wait_s + megabytes * _HEDGE_RESPONSE_S_PER_MB)
 
 
-def _send_hedged(req: TranscriptionRequest, upload: _Upload, timing: OperationTiming, tr: Translate,
-                 data: Dict[str, object], filename: str, content_type: str,
-                 timeouts: Tuple[float, float]) -> _Parsed:
+def _send_hedged(
+    req: TranscriptionRequest,
+    upload: _Upload,
+    timing: OperationTiming,
+    tr: Translate,
+    data: Dict[str, object],
+    filename: str,
+    content_type: str,
+    timeouts: Tuple[float, float],
+) -> _Parsed:
     """Send like ``_send``; if the upload or the response stalls, race a second attempt.
 
     The second attempt uses ``req.hedge_api_key`` over a fresh connection, so a pooled connection
@@ -585,7 +657,7 @@ def _send_hedged(req: TranscriptionRequest, upload: _Upload, timing: OperationTi
     the other attempt finishes in the background and is discarded. A failure that arrives before
     any stall is reported as without hedging.
     """
-    with open(upload.path, 'rb') as audio_file:
+    with open(upload.path, "rb") as audio_file:
         body = audio_file.read()  # Each attempt sends this buffer; no file handle is shared.
     results: "queue.SimpleQueue[Tuple[int, Optional[_Parsed], Optional[Exception]]]" = queue.SimpleQueue()
     uploaded, answered, hedged = threading.Event(), threading.Event(), threading.Event()
@@ -604,25 +676,35 @@ def _send_hedged(req: TranscriptionRequest, upload: _Upload, timing: OperationTi
         """One POST; its outcome goes to the coordinator instead of being raised here."""
         try:
             response = request(
-                "POST", req.api_endpoint, timing=timing, stage=stage,
+                "POST",
+                req.api_endpoint,
+                timing=timing,
+                stage=stage,
                 headers=auth_headers(api_key),
-                files={"file": (filename, body, content_type)}, data=data,
-                proxies=req.proxies, timeout=timeouts, fresh_connection=fresh,
+                files={"file": (filename, body, content_type)},
+                data=data,
+                proxies=req.proxies,
+                timeout=timeouts,
+                fresh_connection=fresh,
                 on_phase=watch if index == 1 else None,
             )
-            outcome: Tuple[int, Optional[_Parsed], Optional[Exception]] = (index, _parse(response, tr), None)
+            outcome: Tuple[int, Optional[_Parsed], Optional[Exception]] = (index, _parse(response, tr, timing), None)
         except Exception as error:
             outcome = (index, None, error)
         finished_ms[index] = (time.monotonic() - started) * 1000
         if hedged.is_set():
             # Every attempt of a hedged request reports its own end, the discarded one included.
-            logging.info("transcription_hedge op=%s attempt=%s finished_ms=%.0f outcome=%s", timing.operation_id,
-                         index, finished_ms[index], "ok" if outcome[2] is None else type(outcome[2]).__name__)
+            logging.info(
+                "transcription_hedge op=%s attempt=%s finished_ms=%.0f outcome=%s",
+                timing.operation_id,
+                index,
+                finished_ms[index],
+                "ok" if outcome[2] is None else type(outcome[2]).__name__,
+            )
         results.put(outcome)
 
     def launch(index: int, api_key: str, stage: str, fresh: bool) -> None:
-        threading.Thread(target=attempt, args=(index, api_key, stage, fresh),
-                         name=f"TranscriptionAttempt{index}", daemon=True).start()
+        UploadThread(target=attempt, args=(index, api_key, stage, fresh), name=f"TranscriptionAttempt{index}", daemon=True).start()
 
     audio_bytes = _file_size(req.audio_path) if req.recording_format is not None else None
     upload_budget, response_wait = hedge_thresholds(upload.size, req.hedge_response_wait_s, audio_bytes)
@@ -662,8 +744,13 @@ def _send_hedged(req: TranscriptionRequest, upload: _Upload, timing: OperationTi
 
     hedged.set()
     timing.mark("transcription_hedge_started")
-    logging.info("transcription_hedge op=%s started trigger=%s after_ms=%.0f upload_bytes=%s fresh_connection=true",
-                 timing.operation_id, trigger, (time.monotonic() - started) * 1000, upload.size)
+    logging.info(
+        "transcription_hedge op=%s started trigger=%s after_ms=%.0f upload_bytes=%s fresh_connection=true",
+        timing.operation_id,
+        trigger,
+        (time.monotonic() - started) * 1000,
+        upload.size,
+    )
     launch(2, req.hedge_api_key or req.api_key, "transcription_hedge", True)
     errors: List[Exception] = []
     for _ in range(2):
@@ -675,18 +762,28 @@ def _send_hedged(req: TranscriptionRequest, upload: _Upload, timing: OperationTi
     raise errors[0]
 
 
-def _finish(timing: OperationTiming, parsed: Optional[_Parsed], error: Optional[Exception],
-            winner: int, trigger: str, winner_ms: Optional[float] = None) -> _Parsed:
+def _finish(
+    timing: OperationTiming,
+    parsed: Optional[_Parsed],
+    error: Optional[Exception],
+    winner: int,
+    trigger: str,
+    winner_ms: Optional[float] = None,
+) -> _Parsed:
     """Complete the operation with the winning attempt's outcome (``trigger`` empty: no hedge ran)."""
     timing.mark("transcription_response_received")
     if trigger:
         timing.notes["hedge_winner"] = winner
         timing.mark(f"transcription_hedge_won_{winner}")
-        logging.info("transcription_hedge op=%s trigger=%s winner=%s winner_ms=%s", timing.operation_id, trigger,
-                     winner, "?" if winner_ms is None else f"{winner_ms:.0f}")
+        logging.info(
+            "transcription_hedge op=%s trigger=%s winner=%s winner_ms=%s",
+            timing.operation_id,
+            trigger,
+            winner,
+            "?" if winner_ms is None else f"{winner_ms:.0f}",
+        )
     if error is not None:
         raise error
     transcription, payload = parsed or ("", {})
     timing.mark("transcription_response_parsed")
-    logging.info(f"Transcription result: {redact_for_log(transcription)}")
     return transcription, payload

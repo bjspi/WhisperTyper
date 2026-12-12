@@ -102,8 +102,6 @@ def api_error_details(response: httpx.Response) -> str:
     else:
         body = (response.text or "").strip()
         if body:
-            if len(body) > MAX_ERROR_DETAIL_CHARS:
-                body = body[:MAX_ERROR_DETAIL_CHARS].rstrip() + "…"
             lines.append(body)
         elif response.reason_phrase:
             lines.append(response.reason_phrase)
@@ -111,7 +109,8 @@ def api_error_details(response: httpx.Response) -> str:
     request_id = response.headers.get("x-request-id")
     if request_id:
         lines.append(f"Request ID: {request_id}")
-    return "\n".join(lines)
+    detail = "\n".join(lines)
+    return detail if len(detail) <= MAX_ERROR_DETAIL_CHARS else detail[:MAX_ERROR_DETAIL_CHARS].rstrip() + "…"
 
 
 def format_api_error(response: httpx.Response) -> str:
@@ -137,8 +136,7 @@ def classify_transport_error(error: Exception, api_url: str, proxies: Optional[D
     return "unknown"
 
 
-def run_transcription_connection_test(api_url: str, api_key: str, model: str,
-                                      proxies: Optional[Dict[str, str]]) -> Tuple[str, str]:
+def run_transcription_connection_test(api_url: str, api_key: str, model: str, proxies: Optional[Dict[str, str]]) -> Tuple[str, str]:
     """Send a tiny test audio to the endpoint and classify the outcome.
 
     Returns (result_key, detail) where result_key is one of:
@@ -150,9 +148,7 @@ def run_transcription_connection_test(api_url: str, api_key: str, model: str,
     files = {"file": ("whispertyper_test.wav", generate_test_wav_bytes(), "audio/wav")}
 
     try:
-        response = request(
-            "POST", api_url, headers=headers, files=files, data=data, proxies=proxies, timeout=15
-        )
+        response = request("POST", api_url, headers=headers, files=files, data=data, proxies=proxies, timeout=15)
     except Exception as e:
         return (classify_transport_error(e, api_url, proxies), str(e))
 
