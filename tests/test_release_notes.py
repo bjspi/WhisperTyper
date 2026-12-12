@@ -2,38 +2,16 @@
 
 from __future__ import annotations
 
-import subprocess
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
 from scripts import release_notes
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
-
-GIT_TIMEOUT_S = 60
-
-
-@pytest.fixture
-def repository(tmp_path: Path) -> Path:
-    git = _git(tmp_path)
-    git("init", "--quiet", "--initial-branch=main")
-    git("config", "user.name", "Test")
-    git("config", "user.email", "test@example.invalid")
-    return tmp_path
-
-
-def _git(repository: Path) -> Callable[..., None]:
-    def run(*arguments: str) -> None:
-        subprocess.run(["git", *arguments], cwd=repository, check=True, capture_output=True, timeout=GIT_TIMEOUT_S)
-
-    return run
+from tests.git_repo import git
 
 
 def _commit(repository: Path, message: str) -> None:
-    _git(repository)("commit", "--quiet", "--allow-empty", "-m", message)
+    git(repository, "commit", "--quiet", "--allow-empty", "-m", message)
 
 
 def _notes(repository: Path, tag: str) -> str:
@@ -45,13 +23,13 @@ def _notes(repository: Path, tag: str) -> str:
 def test_changes_are_grouped_by_type_with_their_descriptions(repository: Path) -> None:
     _commit(repository, "feat: first")
     _commit(repository, "chore: release 1.0.0")
-    _git(repository)("tag", "-a", "v1.0.0", "-m", "1.0.0")
+    git(repository, "tag", "-a", "v1.0.0", "-m", "1.0.0")
     _commit(repository, "fix(ui): keep the window\n\n- On top.\n- Sized\n  right.")
     _commit(repository, "docs: explain the settings [skip ci]")
     _commit(repository, "feat!: drop the old config")
     _commit(repository, "Plain subject")
     _commit(repository, "chore: release 1.1.0\n\nA cleaner window.")
-    _git(repository)("tag", "-a", "v1.1.0", "-m", "1.1.0")
+    git(repository, "tag", "-a", "v1.1.0", "-m", "1.1.0")
     assert _notes(repository, "v1.1.0") == (
         "A cleaner window.\n\n"
         "## Features\n\n"
@@ -71,7 +49,7 @@ def test_changes_are_grouped_by_type_with_their_descriptions(repository: Path) -
 def test_the_first_release_has_every_commit_and_no_compare_link(repository: Path) -> None:
     _commit(repository, "feat: start")
     _commit(repository, "chore: release 0.1.0")
-    _git(repository)("tag", "-a", "v0.1.0", "-m", "0.1.0")
+    git(repository, "tag", "-a", "v0.1.0", "-m", "0.1.0")
     assert _notes(repository, "v0.1.0") == "## Features\n\n- **Start**\n"
 
 

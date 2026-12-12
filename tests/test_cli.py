@@ -1,14 +1,16 @@
 """The command line: grouped help, prompt lookup, output modes and the headless pipeline."""
+
 from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
 from click.testing import CliRunner
 
 import app.cli.headless as headless_module
 import app.cli.main as main_module
-from app.cli.headless import HeadlessError, HeadlessSession, TranscribeOptions, Transcript
+from app.cli.headless import HeadlessError, HeadlessSession, TranscribeOptions
 from app.cli.main import cli
 
 OPENAI_KEY = {"id": "o", "name": "OpenAI", "provider": "openai", "key": "sk-test-0000000000000000"}
@@ -22,9 +24,17 @@ ENTRIES = [
 @pytest.fixture
 def config_file(tmp_path):
     path = tmp_path / "config.json"
-    path.write_text(json.dumps({"api_key_profiles": [OPENAI_KEY], "post_rephrasing_entries": ENTRIES,
-                                "replacements_enabled": True, "replacements_rules": "Turbotype ; TurboType ; 1"}),
-                    encoding="utf-8")
+    path.write_text(
+        json.dumps(
+            {
+                "api_key_profiles": [OPENAI_KEY],
+                "post_rephrasing_entries": ENTRIES,
+                "replacements_enabled": True,
+                "replacements_rules": "Turbotype ; TurboType ; 1",
+            }
+        ),
+        encoding="utf-8",
+    )
     return str(path)
 
 
@@ -46,8 +56,7 @@ def test_help_shows_the_command_groups(runner):
     assert "transcribe" in result.output and "rephrase" in result.output
 
 
-@pytest.mark.parametrize(("problems", "exit_code"), [([], 0), (["no access"], main_module.EXIT_FAILED)],
-                         ids=["success", "failure"])
+@pytest.mark.parametrize(("problems", "exit_code"), [([], 0), (["no access"], main_module.EXIT_FAILED)], ids=["success", "failure"])
 def test_install_integration_follows_the_settings_and_reports_problems(runner, session, monkeypatch, problems, exit_code):
     system_integration = pytest.importorskip("app.controllers.system_integration")
     seen = []
@@ -63,12 +72,15 @@ def test_loading_never_writes_the_config_file(config_file):
     assert open(config_file, encoding="utf-8").read() == before
 
 
-@pytest.mark.parametrize(("name", "caption"), [
-    ("2", "📧 Nice mail"),
-    ("nice mail", "📧 Nice mail"),
-    ("translate", "Translate EN"),
-    ("✨", "✨"),
-])
+@pytest.mark.parametrize(
+    ("name", "caption"),
+    [
+        ("2", "📧 Nice mail"),
+        ("nice mail", "📧 Nice mail"),
+        ("translate", "Translate EN"),
+        ("✨", "✨"),
+    ],
+)
 def test_prompts_are_found_by_number_caption_or_unique_start(session, name, caption):
     assert session.find_prompt(name).caption == caption
 
@@ -77,8 +89,10 @@ def test_an_emoji_caption_finds_its_own_prompt_not_the_first_emoji_one(config_fi
     """Regression: "🇩🇪" picked an earlier "🇬🇧" prompt, since both compare as an empty caption."""
     with open(config_file, encoding="utf-8") as file:
         config = json.load(file)
-    config["post_rephrasing_entries"] = [{"caption": "🇬🇧", "text": "Translate into English."},
-                                         {"caption": "🇩🇪", "text": "Translate into German."}]
+    config["post_rephrasing_entries"] = [
+        {"caption": "🇬🇧", "text": "Translate into English."},
+        {"caption": "🇩🇪", "text": "Translate into German."},
+    ]
     with open(config_file, "w", encoding="utf-8") as file:
         json.dump(config, file)
     assert HeadlessSession(config_file).find_prompt("🇩🇪").text == "Translate into German."
@@ -103,7 +117,10 @@ def test_prompts_json_lists_number_caption_and_automatic_flag(runner):
     result = runner.invoke(cli, ["prompts", "--json"])
     listed = json.loads(result.output)
     assert [(item["number"], item["caption"], item["auto_apply"]) for item in listed] == [
-        (1, "✨", False), (2, "📧 Nice mail", True), (3, "Translate EN", False)]
+        (1, "✨", False),
+        (2, "📧 Nice mail", True),
+        (3, "Translate EN", False),
+    ]
 
 
 def test_rephrase_reads_stdin_and_uses_the_automatic_prompt(runner, monkeypatch, session):
@@ -133,13 +150,19 @@ def test_a_failed_file_is_reported_and_the_others_still_run(runner, monkeypatch,
     good.write_bytes(b"RIFF")
     bad.write_bytes(b"RIFF")
 
-    def transcribe(path, options, on_phase=None):
-        if path.endswith("bad.wav"):
-            raise HeadlessError("No speech recognized.")
-        return Transcript(path, "Hello.", " Hello.", "whisper-1", "en", False, 0.5)
+    calls = []
 
-    monkeypatch.setattr(session, "transcribe", transcribe)
-    result = runner.invoke(cli, ["transcribe", str(bad), str(good), "--json"])
+    def request(*args, **kwargs):
+        calls.append(kwargs["files"]["file"][0])
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(200, json={"text": "Hello."})
+
+    monkeypatch.setattr("app.services.transcription.request", request)
+    session.config.update(transcription_hedging=False, transcription_second_pass="off")
+    result = runner.invoke(cli, ["transcribe", str(bad), str(good), "--raw", "--json"])
+    assert len(calls) == 2
+    assert "bad.wav" in result.stderr and "good.wav" not in result.stderr
     assert result.exit_code == 1
     outcomes = json.loads(result.stdout)
     assert [(item["ok"], item.get("text")) for item in outcomes] == [(False, None), (True, "Hello.")]
@@ -168,17 +191,19 @@ def test_raw_transcription_skips_corrections_and_rephrasing(monkeypatch, session
 
 
 def test_local_engine_without_the_app_server_is_a_clear_error(session):
-    session.config.update(api_endpoint="local://engine/v1/audio/transcriptions", local_engine_enabled=True,
-                          local_server_enabled=False)
+    session.config.update(api_endpoint="local://engine/v1/audio/transcriptions", local_engine_enabled=True, local_server_enabled=False)
     target = session._target(session.config)
     assert "server for other programs" in target.local_error
 
 
-@pytest.mark.parametrize(("args", "expected"), [
-    ([], (False, None)),
-    (["-r", "--show-settings", "3"], (True, 3)),  # what a restart from the tray passes
-    (["run", "--show-settings"], (False, 0)),
-])
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ([], (False, None)),
+        (["-r", "--show-settings", "3"], (True, 3)),  # what a restart from the tray passes
+        (["run", "--show-settings"], (False, 0)),
+    ],
+)
 def test_without_a_command_the_tray_app_starts(runner, monkeypatch, args, expected):
     started = []
     monkeypatch.setattr(main_module, "_run_tray", lambda restart, tab, foreground: started.append((restart, tab)) or 0)

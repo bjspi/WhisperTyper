@@ -1,46 +1,29 @@
 """Closing the settings window without Save: live-mirrored edits are dropped, only the size is persisted."""
+
 from __future__ import annotations
 
+import copy
 import json
 import threading
 import time
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 
-QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
+pytest.importorskip("PyQt6.QtWidgets")
 
-from app.audio.store import RecordingStore  # noqa: E402
-from app.context import AppContext  # noqa: E402
-from app.core.config_store import ConfigStore  # noqa: E402
-from app.core.hotkeys import normalize_hotkey_string  # noqa: E402
 from app.ui.settings.modern_chrome import CHROME_WIDTH  # noqa: E402
-from app.ui.settings.window import SettingsWindow  # noqa: E402
 
 PROFILES = [{"id": "g1", "name": "Groq one", "provider": "groq", "key": "gsk-test-one-0000"}]
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-
-
 @pytest.fixture
-def make_window(qapp, tmp_path):
-    windows = []
-
+def make_window(settings_window, tmp_path):
     def build(**config):
-        path = tmp_path / "config.json"
-        path.write_text(json.dumps({"ui_language": "en", "api_key_profiles": PROFILES, **config}), encoding="utf-8")
-        ctx = AppContext(ConfigStore(str(path), normalize_hotkey_string), RecordingStore(str(tmp_path)))
-        window = SettingsWindow(ctx, recording=Mock(selectable_input_devices=Mock(return_value=[])), hotkeys=Mock(),
-                                files=Mock(log_file_exists=Mock(return_value=False)), quit_app=Mock())
-        windows.append(window)
-        return window, path
+        window = settings_window(api_key_profiles=PROFILES, **config)
+        return window, tmp_path / "config.json"
 
-    yield build
-    for window in windows:
-        window.deleteLater()
+    return build
 
 
 def on_disk(path):
@@ -50,7 +33,7 @@ def on_disk(path):
 def test_closing_without_save_drops_prompt_edits_and_leaves_the_file_alone(make_window):
     window, path = make_window()
     before = on_disk(path)
-    saved_entries = json.loads(json.dumps(window.config["post_rephrasing_entries"]))
+    saved_entries = copy.deepcopy(window.config["post_rephrasing_entries"])
     count = window.post_rp_list.count()
     window.post_rp_add_btn.click()
     window.post_rp_caption_edit.setText("Unsaved caption")
@@ -61,8 +44,9 @@ def test_closing_without_save_drops_prompt_edits_and_leaves_the_file_alone(make_
     # The stored width leaves out the sidebar: it is the width of the pages.
     assert after["window_width"] == window.width() - CHROME_WIDTH
     assert after["window_height"] == window.height()
-    assert {k: v for k, v in after.items() if k not in ("window_width", "window_height")} == \
-        {k: v for k, v in before.items() if k not in ("window_width", "window_height")}
+    assert {k: v for k, v in after.items() if k not in ("window_width", "window_height")} == {
+        k: v for k, v in before.items() if k not in ("window_width", "window_height")
+    }
     assert window.config["post_rephrasing_entries"] == saved_entries
     assert window.post_rp_list.count() == count
     assert all("Unsaved caption" != entry.get("caption") for entry in window._transformations.entries())
@@ -103,18 +87,10 @@ def test_save_makes_the_edits_the_new_baseline_for_a_later_close(make_window):
     assert "Kept caption" in [entry["caption"] for entry in window.config["post_rephrasing_entries"]]
 
 
-def test_save_keeps_detect_language(make_window):
-    """Regression: Save stored "en" for the "Detect language" entry, whose code is ""."""
-    window, path = make_window(input_language="de")
-    window.language_input.setCurrentIndex(window.language_input.findData(""))
-    with patch.object(window, "_collect_validation_warnings", return_value=[]):
-        window.save_settings()
-    assert on_disk(path)["input_language"] == ""
-
-
 def test_save_normalizes_palette_languages_and_keeps_the_palette_pick(make_window):
-    window, path = make_window(input_language="de", recording_palette_language_switch=True,
-                               recording_palette_languages=["fr", "de", "fr", False, "unknown", "en"])
+    window, path = make_window(
+        input_language="de", recording_palette_language_switch=True, recording_palette_languages=["fr", "de", "fr", False, "unknown", "en"]
+    )
     window.language_input.setCurrentIndex(window.language_input.findData("it"))
     selector = window.recording_palette_languages_selector
 

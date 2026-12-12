@@ -1,10 +1,12 @@
 """Local transcription engine: provider, catalog, packages, supervisor and the GUI-side controller."""
+
 from __future__ import annotations
 
 import copy
 import os
 import time
 from pathlib import Path
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -71,13 +73,16 @@ def test_local_model_has_no_dropdown_entry_and_no_quality_fallback():
 
 
 # --- Catalog ----------------------------------------------------------------------------
-@pytest.mark.parametrize("available,expected", [
-    (["cpu", "openvino_cpu", "intel_gpu", "cuda"], "cuda"),
-    (["cpu", "openvino_cpu", "intel_gpu"], "intel_gpu"),
-    (["cpu", "openvino_cpu"], "openvino_cpu"),
-    (["cpu"], "cpu"),
-    ([], None),
-])
+@pytest.mark.parametrize(
+    "available,expected",
+    [
+        (["cpu", "openvino_cpu", "intel_gpu", "cuda"], "cuda"),
+        (["cpu", "openvino_cpu", "intel_gpu"], "intel_gpu"),
+        (["cpu", "openvino_cpu"], "openvino_cpu"),
+        (["cpu"], "cpu"),
+        ([], None),
+    ],
+)
 def test_auto_device_picks_the_fastest_present(available, expected):
     assert resolve_device(AUTO_DEVICE, available) == expected
 
@@ -91,8 +96,7 @@ def test_settings_from_config_use_the_backend_model_and_localhost_without_server
     settings = settings_from_config(config, "cuda", str(tmp_path), 5555)
     assert settings.backend == CTRANSLATE2 and settings.model == config["local_model_ctranslate2"]
     assert settings.host == "127.0.0.1" and settings.endpoint == "http://127.0.0.1:5555/v1/audio/transcriptions"
-    server = settings_from_config(_config(local_server_enabled=True, local_server_host="0.0.0.0"), "intel_gpu",
-                                  str(tmp_path), 9017)
+    server = settings_from_config(_config(local_server_enabled=True, local_server_host="0.0.0.0"), "intel_gpu", str(tmp_path), 9017)
     assert server.backend == OPENVINO and server.host == "0.0.0.0"
     assert server.base_url == "http://127.0.0.1:9017"  # reached via loopback
     assert EngineSettings.from_json(server.to_json()) == server
@@ -143,8 +147,7 @@ def test_the_engine_hears_silence_after_the_last_word(tmp_path, monkeypatch):
 
     speech = np.ones(SAMPLE_RATE, dtype=np.float32)
     monkeypatch.setattr(server, "decode_audio", lambda _data: speech)
-    engine = server.Engine(EngineSettings(device="cpu", model="m", models_dir=str(tmp_path), log_dir=str(tmp_path),
-                                          vad=False))
+    engine = server.Engine(EngineSettings(device="cpu", model="m", models_dir=str(tmp_path), log_dir=str(tmp_path), vad=False))
     engine.backend = Mock()
     engine.backend.generate.return_value = "Hallo Welt."
     assert engine.transcribe(b"wav", "de") == ("Hallo Welt.", 1.0)  # the duration is the recording's
@@ -158,8 +161,7 @@ def test_padding_never_turns_silence_into_speech(tmp_path, monkeypatch):
     from app.local_engine import server
 
     monkeypatch.setattr(server, "decode_audio", lambda _data: np.zeros(100, dtype=np.float32))
-    engine = server.Engine(EngineSettings(device="cpu", model="m", models_dir=str(tmp_path), log_dir=str(tmp_path),
-                                          vad=False))
+    engine = server.Engine(EngineSettings(device="cpu", model="m", models_dir=str(tmp_path), log_dir=str(tmp_path), vad=False))
     engine.backend = Mock()
     assert engine.transcribe(b"wav", "de")[0] == ""
     engine.backend.generate.assert_not_called()
@@ -171,8 +173,7 @@ def test_health_reports_a_running_transcription_and_skips_the_deep_check(tmp_pat
     from app.local_engine import server
 
     monkeypatch.setattr(server, "decode_audio", lambda _data: np.ones(server.SAMPLE_RATE, dtype=np.float32))
-    engine = server.Engine(EngineSettings(device="cpu", model="m", models_dir=str(tmp_path), log_dir=str(tmp_path),
-                                          vad=False))
+    engine = server.Engine(EngineSettings(device="cpu", model="m", models_dir=str(tmp_path), log_dir=str(tmp_path), vad=False))
     engine.status, engine.backend = "ready", Mock()
     client = testclient.TestClient(server.create_app(engine))
     seen: list = []
@@ -209,11 +210,14 @@ def test_pyproject_extras_match_the_installer_lists():
     assert "faster-whisper" not in requirements and "openvino" not in requirements  # optional, never forced
 
 
-@pytest.mark.parametrize("adapters,nvidia,intel", [
-    (["NVIDIA GeForce RTX 3060 Laptop GPU", "Intel(R) Iris(R) Xe Graphics"], True, True),
-    (["Intel(R) Arc(TM) Graphics"], False, True),
-    (["AMD Radeon"], False, False),
-])
+@pytest.mark.parametrize(
+    "adapters,nvidia,intel",
+    [
+        (["NVIDIA GeForce RTX 3060 Laptop GPU", "Intel(R) Iris(R) Xe Graphics"], True, True),
+        (["Intel(R) Arc(TM) Graphics"], False, True),
+        (["AMD Radeon"], False, False),
+    ],
+)
 def test_install_packages_follow_the_graphics_adapters(monkeypatch, adapters, nvidia, intel):
     monkeypatch.setattr(availability, "_installed", lambda _module: False)
     requirements = availability.install_packages(adapters)
@@ -355,8 +359,7 @@ def test_a_busy_engine_is_neither_unloaded_nor_deep_checked(fake_process, monkey
     """Regression: a long transcription was unloaded as idle, or restarted as "inference hangs"."""
     sup, state = fake_process
     calls = []
-    monkeypatch.setattr(supervisor, "get_health",
-                        lambda *_args, deep=False: calls.append(deep) or {**state["health"], "busy": 1})
+    monkeypatch.setattr(supervisor, "get_health", lambda *_args, deep=False: calls.append(deep) or {**state["health"], "busy": 1})
     sup.idle_unload_s = 60
     sup.set_target(_settings())
     sup._handle_requests()
@@ -380,87 +383,72 @@ def test_model_error_restarts_with_backoff(fake_process):
 
 # --- Controller -------------------------------------------------------------------------
 @pytest.fixture
-def controller(monkeypatch, tmp_path):
-    pytest.importorskip("PyQt6.QtWidgets")
-    from app.audio.store import RecordingStore
-    from app.context import AppContext
+def controller(monkeypatch, app_context):
     from app.controllers import local_engine as module
 
-    class Store:
-        def __init__(self, config):
-            self.config = config
-
-        def load(self):
-            return self.config, False
-
-        def save(self, _config):
-            return True
-
-    ctx = AppContext(Store(_config(local_device="cpu")), RecordingStore(str(tmp_path)))
+    ctx = app_context
+    ctx.config.update(_config(local_device="cpu"))
     engine = module.LocalEngineController(ctx)
     engine._supervisor = Mock(wanted=False, settings=None)
     monkeypatch.setattr(module, "LOCAL_ENGINE_SUPPORTED", True)  # macOS: the engine is off there by default
     monkeypatch.setattr(module.availability, "engine_installed", lambda: True)
     monkeypatch.setattr(module.availability, "backend_ready", lambda _backend: True)
-    module.swept = []
-    monkeypatch.setattr(module, "stop_orphaned_engines", lambda: module.swept.append(True))
-    return engine, ctx.config, module
+    monkeypatch.setattr(module, "stop_orphaned_engines", Mock())
+    return engine
 
 
 def test_disabled_engine_never_starts(controller):
-    engine, config, _module = controller
-    config.update(api_endpoint=LOCAL_ENDPOINT)
-    engine.apply_config()
-    engine.ensure_running()
-    engine._supervisor.set_target.assert_not_called()
-    assert engine.problem() == "local_engine_disabled"
+    controller._config.update(api_endpoint=LOCAL_ENDPOINT)
+    controller.apply_config()
+    controller.ensure_running()
+    controller._supervisor.set_target.assert_not_called()
+    assert controller.problem() == "local_engine_disabled"
 
 
-def test_switching_the_engine_off_unloads_it_and_stops_leftovers(controller):
-    engine, config, module = controller
-    engine._supervisor.wanted = True
-    config.update(local_engine_enabled=False, api_endpoint=LOCAL_ENDPOINT)
-    engine.apply_config()
-    engine._supervisor.set_target.assert_called_once_with(None)
-    deadline = time.monotonic() + 2
-    while not module.swept and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert module.swept
+def test_switching_the_engine_off_unloads_it_and_stops_leftovers(controller, monkeypatch):
+    swept = Event()
+    monkeypatch.setattr("app.controllers.local_engine.stop_orphaned_engines", swept.set)
+    controller._supervisor.wanted = True
+    controller._config.update(local_engine_enabled=False, api_endpoint=LOCAL_ENDPOINT)
+    controller.apply_config()
+    controller._supervisor.set_target.assert_called_once_with(None)
+    assert swept.wait(2)
 
 
 def test_enabled_but_unused_engine_is_not_loaded(controller):
-    engine, config, _module = controller
-    config.update(local_engine_enabled=True)  # neither the "Local" provider nor the server
-    engine.apply_config()
-    engine._supervisor.set_target.assert_not_called()
+    controller._config.update(local_engine_enabled=True)  # neither the "Local" provider nor the server
+    controller.apply_config()
+    controller._supervisor.set_target.assert_not_called()
 
 
 @pytest.mark.parametrize("strategy,loads", [("preload", True), ("on_demand", False)])
 def test_load_strategy(controller, strategy, loads):
-    engine, config, _module = controller
-    config.update(local_engine_enabled=True, api_endpoint=LOCAL_ENDPOINT, local_load_strategy=strategy)
-    engine.apply_config()
-    assert engine._supervisor.set_target.called == loads
-    engine.ensure_running()  # a recording starts: on demand loads now
-    assert engine._supervisor.set_target.called
+    controller._config.update(local_engine_enabled=True, api_endpoint=LOCAL_ENDPOINT, local_load_strategy=strategy)
+    controller.apply_config()
+    assert controller._supervisor.set_target.called == loads
+    controller.ensure_running()  # a recording starts: on demand loads now
+    assert controller._supervisor.set_target.called
 
 
 def test_server_keeps_the_engine_loaded(controller):
-    engine, config, _module = controller
-    config.update(local_engine_enabled=True, local_server_enabled=True, local_load_strategy="on_demand",
-                  local_idle_unload_minutes=5, local_server_port=9123)
-    engine.apply_config()
-    settings = engine._supervisor.set_target.call_args.args[0]
-    assert settings.port == 9123 and engine._supervisor.idle_unload_s == 0
+    controller._config.update(
+        local_engine_enabled=True,
+        local_server_enabled=True,
+        local_load_strategy="on_demand",
+        local_idle_unload_minutes=5,
+        local_server_port=9123,
+    )
+    controller.apply_config()
+    settings = controller._supervisor.set_target.call_args.args[0]
+    assert settings.port == 9123 and controller._supervisor.idle_unload_s == 0
 
 
 def test_macos_switches_the_engine_off(controller, monkeypatch):
-    engine, config, module = controller
-    monkeypatch.setattr(module, "LOCAL_ENGINE_SUPPORTED", False)
-    config.update(local_engine_enabled=True, local_server_enabled=True)
-    assert not engine.enabled() and not engine.supported()
-    engine.apply_config()
-    engine._supervisor.set_target.assert_not_called()
+    monkeypatch.setattr("app.controllers.local_engine.LOCAL_ENGINE_SUPPORTED", False)
+    controller._config.update(local_engine_enabled=True, local_server_enabled=True)
+    assert not controller.enabled() and not controller.supported()
+    controller.apply_config()
+    controller._supervisor.set_target.assert_not_called()
 
 
 # --- Transcription request --------------------------------------------------------------
@@ -468,9 +456,16 @@ def test_unusable_engine_fails_the_request_with_its_reason(tmp_path):
     from app.core.timing import OperationTiming
     from app.services.transcription import TranscriptionError, TranscriptionRequest, transcribe
 
-    request = TranscriptionRequest(api_key="", api_endpoint=LOCAL_ENDPOINT, audio_path=str(tmp_path / "a.wav"),
-                                   prompt="", model=LOCAL_TRANSCRIPTION_MODEL, language="de", temperature=0,
-                                   local_engine_error="Local transcription is turned off.")
+    request = TranscriptionRequest(
+        api_key="",
+        api_endpoint=LOCAL_ENDPOINT,
+        audio_path=str(tmp_path / "a.wav"),
+        prompt="",
+        model=LOCAL_TRANSCRIPTION_MODEL,
+        language="de",
+        temperature=0,
+        local_engine_error="Local transcription is turned off.",
+    )
     with pytest.raises(TranscriptionError, match="turned off"):
         transcribe(request, OperationTiming(), lambda key, **kw: key, on_compressing=Mock(), on_transcribing=Mock())
 
@@ -478,9 +473,16 @@ def test_unusable_engine_fails_the_request_with_its_reason(tmp_path):
 def _engine_wait_request(wait_s):
     from app.services.transcription import TranscriptionRequest
 
-    return TranscriptionRequest(api_key="", api_endpoint="http://127.0.0.1:1/v1/audio/transcriptions",
-                                audio_path="a.wav", prompt="", model=LOCAL_TRANSCRIPTION_MODEL, language="de",
-                                temperature=0, local_engine_wait_s=wait_s)
+    return TranscriptionRequest(
+        api_key="",
+        api_endpoint="http://127.0.0.1:1/v1/audio/transcriptions",
+        audio_path="a.wav",
+        prompt="",
+        model=LOCAL_TRANSCRIPTION_MODEL,
+        language="de",
+        temperature=0,
+        local_engine_wait_s=wait_s,
+    )
 
 
 def test_a_recording_waits_while_the_engine_checks_its_model_files(monkeypatch):
@@ -488,8 +490,7 @@ def test_a_recording_waits_while_the_engine_checks_its_model_files(monkeypatch):
     from app.services import transcription
 
     answers = iter(["downloading", "downloading", "loading", "ready"])
-    monkeypatch.setattr(transcription, "request", lambda *_a, **_kw: Mock(
-        status_code=200, json=lambda: {"status": next(answers)}))
+    monkeypatch.setattr(transcription, "request", lambda *_a, **_kw: Mock(status_code=200, json=lambda: {"status": next(answers)}))
     monkeypatch.setattr(transcription.time, "sleep", lambda _s: None)
     loading = Mock()
     assert transcription._wait_for_local_engine(_engine_wait_request(30), lambda key, **kw: key, loading)
@@ -500,8 +501,7 @@ def test_a_download_still_running_at_the_deadline_fails_with_its_hint(monkeypatc
     from app.services import transcription
     from app.services.transcription import TranscriptionError
 
-    monkeypatch.setattr(transcription, "request", lambda *_a, **_kw: Mock(status_code=200,
-                                                                          json=lambda: {"status": "downloading"}))
+    monkeypatch.setattr(transcription, "request", lambda *_a, **_kw: Mock(status_code=200, json=lambda: {"status": "downloading"}))
     with pytest.raises(TranscriptionError, match="local_engine_downloading_error"):
         transcription._wait_for_local_engine(_engine_wait_request(0), lambda key, **kw: key)
 
@@ -525,43 +525,24 @@ def test_a_failed_wait_for_the_engine_removes_the_prepared_upload(tmp_path, monk
     monkeypatch.setattr(transcription, "_wait_for_local_engine", not_ready)
     request = dataclasses.replace(_engine_wait_request(30), second_pass=second_pass)
     with pytest.raises(transcription.TranscriptionError):
-        transcription.transcribe(request, OperationTiming(), lambda key, **kw: key, on_compressing=Mock(),
-                                 on_transcribing=Mock())
+        transcription.transcribe(request, OperationTiming(), lambda key, **kw: key, on_compressing=Mock(), on_transcribing=Mock())
     assert not prepared.exists()
 
 
 # --- Settings page ----------------------------------------------------------------------
 @pytest.mark.parametrize("supported", [True, False])
-def test_page_loads_an_enabled_engine_that_cannot_run(tmp_path, monkeypatch, supported):
-    """Enabled in the config, but packages missing (or macOS): the window must still build."""
-    pytest.importorskip("PyQt6.QtWidgets")
-    import json
-
-    from PyQt6.QtWidgets import QApplication
-
-    from app.audio.store import RecordingStore
-    from app.context import AppContext
+def test_page_loads_an_enabled_engine_that_cannot_run(settings_window, monkeypatch, supported):
+    """Enabled in the config, but packages missing (or macOS) should still allow opening settings."""
     from app.controllers import local_engine as module
-    from app.core.config_store import ConfigStore
-    from app.core.hotkeys import normalize_hotkey_string
-    from app.ui.settings.window import SettingsWindow
 
-    qapp = QApplication.instance() or QApplication([])  # keep a reference: widgets need a live app
     monkeypatch.setattr(module, "LOCAL_ENGINE_SUPPORTED", supported)
     monkeypatch.setattr(module.availability, "engine_installed", lambda: False)
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps({"ui_language": "en", "local_engine_enabled": True, "local_server_enabled": True,
-                                "api_endpoint": LOCAL_ENDPOINT}), encoding="utf-8")
-    ctx = AppContext(ConfigStore(str(path), normalize_hotkey_string), RecordingStore(str(tmp_path)))
-    window = SettingsWindow(ctx, recording=Mock(selectable_input_devices=Mock(return_value=[])), hotkeys=Mock(),
-                            files=Mock(log_file_exists=Mock(return_value=False)), quit_app=Mock())
+    window = settings_window(local_engine_enabled=True, local_server_enabled=True, api_endpoint=LOCAL_ENDPOINT)
     tab = window._local_engine_tab
     assert tab.enabled_checkbox.isChecked() == supported and tab.enabled_checkbox.isEnabled() == supported
     window.local_engine.apply_config()
     assert window.local_engine.status.state in ("off", module.UNAVAILABLE)
     window.local_engine.shutdown()
-    window.deleteLater()
-    qapp.processEvents()
 
 
 def test_first_deep_check_runs_right_after_boot(fake_process, monkeypatch):
@@ -583,4 +564,3 @@ def test_connection_test_blames_no_proxy_for_a_server_on_this_pc():
     error = httpx.ConnectError("refused")
     assert classify_transport_error(error, "http://127.0.0.1:9017/v1/audio/transcriptions", px) == "local_down"
     assert classify_transport_error(error, "https://api.groq.com/openai/v1/audio/transcriptions", px) == "proxy"
-

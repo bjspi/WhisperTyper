@@ -1,22 +1,18 @@
 """Local transcription chosen in the guide: everything installs in the background, without a window."""
+
 from __future__ import annotations
 
-import os
 from unittest.mock import Mock
 
 import pytest
 
 pytest.importorskip("PyQt6.QtWidgets")
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-from PyQt6.QtCore import QCoreApplication, QEventLoop, QTimer  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from app.controllers import local_engine as local_engine_module  # noqa: E402
 from app.controllers.local_engine import LocalEngineController  # noqa: E402
 from app.local_engine.supervisor import READY, EngineStatus  # noqa: E402
 
-QAPP = QApplication.instance() or QApplication([])  # must stay referenced for the whole run
+pytestmark = pytest.mark.usefixtures("qapp")
 
 
 @pytest.fixture
@@ -33,20 +29,17 @@ def engine(monkeypatch):
 
 
 def wait_for_setup(controller: LocalEngineController) -> None:
-    """Run the event loop until the installer ended."""
-    loop = QEventLoop()
-    timer = QTimer()
-    timer.setInterval(10)
-    timer.timeout.connect(lambda: loop.quit() if controller._setup_process is None else None)
-    timer.start()
-    QTimer.singleShot(20000, loop.quit)
-    loop.exec()
-    QCoreApplication.processEvents()
+    """Wait for the simulated installer and check that its completion was handled."""
+    process = controller._setup_process
+    assert process is not None
+    assert process.waitForFinished(5000), process.errorString()
+    assert controller._setup_process is None
 
 
 def installer(monkeypatch, exit_code: int) -> None:
     """Replace pip by a small process that ends with ``exit_code``."""
     import sys
+
     command = [sys.executable, "-c", f"print('fake pip'); raise SystemExit({exit_code})"]
     monkeypatch.setattr(local_engine_module.installation, "install_command", lambda _requirements: command)
 
@@ -61,7 +54,6 @@ def test_a_pending_setup_blocks_transcription_with_a_clear_reason_and_keeps_the_
 def test_a_successful_setup_loads_the_engine_and_announces_it_once(engine, monkeypatch):
     installer(monkeypatch, 0)
     engine.setup_in_background()
-    assert engine._setup_process is not None
     wait_for_setup(engine)
     assert engine._ctx.config["local_engine_setup_pending"] is False
     engine._ctx.save_config.assert_called()
@@ -94,6 +86,7 @@ def test_nothing_to_install_goes_straight_to_the_engine(engine, monkeypatch):
 
 def test_quitting_during_the_setup_keeps_it_pending_for_the_next_start(engine, monkeypatch):
     import sys
+
     command = [sys.executable, "-c", "import time; time.sleep(30)"]
     monkeypatch.setattr(local_engine_module.installation, "install_command", lambda _requirements: command)
     engine.setup_in_background()

@@ -1,4 +1,5 @@
 """HotkeyController behaviour that needs Qt (platform flags patched; runs on every OS)."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -15,11 +16,6 @@ from app.core import hotkeys  # noqa: E402
 from app.hotkeys import key_tokens  # noqa: E402
 
 Qt, QEvent = QtCore.Qt, QtCore.QEvent
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
 def controller(config=None, hotkey="<ctrl>+<f8>"):

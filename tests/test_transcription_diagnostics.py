@@ -1,7 +1,8 @@
 """Confidence details: request fields per model, response condensing, delivery through transcribe()."""
+
 from __future__ import annotations
 
-import time
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -15,19 +16,40 @@ from app.services import transcription_diagnostics as diagnostics
 from app.services.transcription import TranscriptionRequest
 
 VERBOSE = {
-    "text": " Gäste, wie du denkst.", "duration": 12.5,
+    "text": " Gäste, wie du denkst.",
+    "duration": 12.5,
     "segments": [
-        {"start": 0.0, "end": 2.0, "text": " Gäste,", "avg_logprob": -1.5, "no_speech_prob": 0.01,
-         "compression_ratio": 1.2, "temperature": 0.0, "tokens": [1, 2]},
-        {"start": 2.0, "end": 10.0, "text": " wie du denkst.", "avg_logprob": -0.1, "no_speech_prob": 0.2,
-         "compression_ratio": 1.4, "temperature": 0.0, "tokens": [3]},
+        {
+            "start": 0.0,
+            "end": 2.0,
+            "text": " Gäste,",
+            "avg_logprob": -1.5,
+            "no_speech_prob": 0.01,
+            "compression_ratio": 1.2,
+            "temperature": 0.0,
+            "tokens": [1, 2],
+        },
+        {
+            "start": 2.0,
+            "end": 10.0,
+            "text": " wie du denkst.",
+            "avg_logprob": -0.1,
+            "no_speech_prob": 0.2,
+            "compression_ratio": 1.4,
+            "temperature": 0.0,
+            "tokens": [3],
+        },
     ],
     "words": [{"word": "Gäste,", "start": 0.5, "end": 1.0}, {"word": "wie", "start": 2.1, "end": 2.3}],
 }
 LOGPROBS = {
     "text": "Könntest du",
-    "logprobs": [{"token": "K", "logprob": -0.05}, {"token": "önn", "logprob": -0.01},
-                 {"token": "test", "logprob": 0.00004}, {"token": " du", "logprob": -0.5}],
+    "logprobs": [
+        {"token": "K", "logprob": -0.05},
+        {"token": "önn", "logprob": -0.01},
+        {"token": "test", "logprob": 0.00004},
+        {"token": " du", "logprob": -0.5},
+    ],
 }
 
 
@@ -48,9 +70,12 @@ def test_models_without_details_and_disabled_diagnostics_keep_the_plain_request(
     plain = transcription_form_fields("whisper-large-v3", "Hallo", 0.0, "de")
     assert "response_format" not in plain
     assert transcription_form_fields("my-whisper", "Hallo", 0.0, "de", diagnostics=True) == {
-        "model": "my-whisper", "prompt": "Hallo", "temperature": 0.0, "language": "de"}
-    assert transcription_form_fields("gpt-4o-transcribe-diarize", "", 0.0, "de", diagnostics=True)[
-        "response_format"] == "json"
+        "model": "my-whisper",
+        "prompt": "Hallo",
+        "temperature": 0.0,
+        "language": "de",
+    }
+    assert transcription_form_fields("gpt-4o-transcribe-diarize", "", 0.0, "de", diagnostics=True)["response_format"] == "json"
 
 
 def test_verbose_summary_weights_segments_by_duration():
@@ -83,23 +108,41 @@ def test_transcribe_reports_details_and_returns_the_text(tmp_path, monkeypatch):
         return Mock(status_code=200, json=lambda: VERBOSE, text="")
 
     monkeypatch.setattr(service, "request", fake_request)
-    req = TranscriptionRequest("key", "https://api.groq.com/openai/v1/audio/transcriptions", str(source), "",
-                               "whisper-large-v3-turbo", "de", 0.0, recording_format="wav", diagnostics=True)
+    req = TranscriptionRequest(
+        "key",
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        str(source),
+        "",
+        "whisper-large-v3-turbo",
+        "de",
+        0.0,
+        recording_format="wav",
+        diagnostics=True,
+    )
     received = []
-    text = service.transcribe(req, OperationTiming("recording"), lambda key, **_kw: key,
-                              on_compressing=Mock(), on_transcribing=Mock(), on_diagnostics=received.append)
+    text = service.transcribe(
+        req,
+        OperationTiming("recording"),
+        lambda key, **_kw: key,
+        on_compressing=Mock(),
+        on_transcribing=Mock(),
+        on_diagnostics=received.append,
+    )
     assert text == VERBOSE["text"]
     assert sent["response_format"] == "verbose_json"
     assert received[0]["summary"]["segments"] == 2
 
 
 def verbose(text, avg_logprob):
-    return {"text": text, "duration": 5.0, "words": [],
-            "segments": [{"start": 0.0, "end": 5.0, "text": text, "avg_logprob": avg_logprob,
-                          "no_speech_prob": 0.0, "compression_ratio": 1.2}]}
+    return {
+        "text": text,
+        "duration": 5.0,
+        "words": [],
+        "segments": [{"start": 0.0, "end": 5.0, "text": text, "avg_logprob": avg_logprob, "no_speech_prob": 0.0, "compression_ratio": 1.2}],
+    }
 
 
-def run_second_pass(tmp_path, monkeypatch, mode, first, second=None, second_delay=0.0):
+def run_second_pass(tmp_path, monkeypatch, mode, first, second=None, second_prompt=""):
     """Transcribe with a quality fallback; each response is a payload or an exception, told apart by prompt."""
     source = tmp_path / "recording.wav"
     dsp.write_wav(str(source), b"\x01\x00" * 1600, 16000)
@@ -107,22 +150,33 @@ def run_second_pass(tmp_path, monkeypatch, mode, first, second=None, second_dela
 
     def fake_request(method, url, **kwargs):
         calls.append(kwargs["data"])
-        is_second = kwargs["data"]["prompt"] == ""
-        if is_second:
-            time.sleep(second_delay)
+        is_second = kwargs["data"]["prompt"] == second_prompt
         response = second if is_second else first
+        if callable(response):
+            response = response()
         if isinstance(response, Exception):
             raise response
         return Mock(status_code=200, json=lambda: response, text="")
 
     monkeypatch.setattr(service, "request", fake_request)
-    req = TranscriptionRequest("key", "https://api.groq.com/openai/v1/audio/transcriptions", str(source),
-                               "Long prompt.", "whisper-large-v3-turbo", "de", 0.0, recording_format="wav",
-                               second_pass=mode, second_pass_threshold=-0.5, second_pass_prompt="")
+    req = TranscriptionRequest(
+        "key",
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        str(source),
+        "Long prompt.",
+        "whisper-large-v3-turbo",
+        "de",
+        0.0,
+        recording_format="wav",
+        second_pass=mode,
+        second_pass_threshold=-0.5,
+        second_pass_prompt=second_prompt,
+    )
     received = []
     timing = OperationTiming("recording")
-    text = service.transcribe(req, timing, lambda key, **_kw: key,
-                              on_compressing=Mock(), on_transcribing=Mock(), on_diagnostics=received.append)
+    text = service.transcribe(
+        req, timing, lambda key, **_kw: key, on_compressing=Mock(), on_transcribing=Mock(), on_diagnostics=received.append
+    )
     return text, calls, received, timing
 
 
@@ -135,8 +189,9 @@ def test_a_confident_result_gets_no_second_transcription(tmp_path, monkeypatch):
 
 
 def test_a_doubtful_result_is_transcribed_again_without_prompt_and_the_more_confident_text_wins(tmp_path, monkeypatch):
-    text, calls, received, timing = run_second_pass(tmp_path, monkeypatch, "doubtful", verbose(" Gäste,", -0.99),
-                                                    verbose(" Könntest du", -0.11))
+    text, calls, received, timing = run_second_pass(
+        tmp_path, monkeypatch, "doubtful", verbose(" Gäste,", -0.99), verbose(" Könntest du", -0.11)
+    )
     assert text == " Könntest du"
     assert [c["prompt"] for c in calls] == ["Long prompt.", ""]
     info = received[0]["second_pass"]
@@ -147,14 +202,14 @@ def test_a_doubtful_result_is_transcribed_again_without_prompt_and_the_more_conf
 
 
 def test_the_first_result_stays_when_the_second_is_less_confident_or_fails(tmp_path, monkeypatch):
-    text, _calls, received, _timing = run_second_pass(tmp_path, monkeypatch, "doubtful", verbose(" Erster", -0.7),
-                                                      verbose(" Zweiter", -0.9))
+    text, _calls, received, _timing = run_second_pass(
+        tmp_path, monkeypatch, "doubtful", verbose(" Erster", -0.7), verbose(" Zweiter", -0.9)
+    )
     assert text == " Erster"
     assert received[0]["second_pass"]["chosen"] == "first"
-    text, _calls, received, timing = run_second_pass(tmp_path, monkeypatch, "doubtful", verbose(" Erster", -0.7),
-                                                     RuntimeError("offline"))
+    text, _calls, received, timing = run_second_pass(tmp_path, monkeypatch, "doubtful", verbose(" Erster", -0.7), RuntimeError("offline"))
     assert text == " Erster"
-    assert received[0]["second_pass"]["error"] == "offline"
+    assert received[0]["second_pass"]["error"] == "RuntimeError"
     assert timing.notes["second_pass"] == "failed"
 
 
@@ -180,21 +235,11 @@ def test_an_empty_result_does_not_turn_into_invented_text(tmp_path, monkeypatch,
 
 
 def test_a_second_result_that_echoes_its_prompt_is_not_used(tmp_path, monkeypatch):
-    source = tmp_path / "recording.wav"
-    dsp.write_wav(str(source), b"\x01\x00" * 1600, 16000)
-
-    def fake_request(method, url, **kwargs):
-        second = kwargs["data"]["prompt"] == "Diktat."
-        payload = verbose(" Diktat." if second else " Gäste,", -0.1 if second else -0.99)
-        return Mock(status_code=200, json=lambda: payload, text="")
-
-    monkeypatch.setattr(service, "request", fake_request)
-    req = TranscriptionRequest("key", "https://api.groq.com/openai/v1/audio/transcriptions", str(source), "Long.",
-                               "whisper-large-v3-turbo", "de", 0.0, recording_format="wav", second_pass="doubtful",
-                               second_pass_prompt="Diktat.")
-    text = service.transcribe(req, OperationTiming("recording"), lambda key, **_kw: key,
-                              on_compressing=Mock(), on_transcribing=Mock())
+    echo = verbose(' "Diktat." ', -0.1)
+    text, *_ = run_second_pass(tmp_path, monkeypatch, "doubtful", verbose(" Gäste,", -0.99), echo, second_prompt="Diktat.")
     assert text == " Gäste,"
+    with pytest.raises(service.TranscriptionError):
+        run_second_pass(tmp_path, monkeypatch, "always", OSError("failed"), echo, second_prompt="Diktat.")
 
 
 def test_odd_responses_never_hang_or_lose_the_result(tmp_path, monkeypatch):
@@ -206,8 +251,11 @@ def test_odd_responses_never_hang_or_lose_the_result(tmp_path, monkeypatch):
     assert text == " Gäste,"
 
 
-@pytest.mark.parametrize("first", [{"text": "Hallo"}, {"text": ""}, verbose(" Hallo", 0.0), verbose("", 0.0)],
-                         ids=["no-details", "empty-no-details", "placeholder-zero", "empty-placeholder-zero"])
+@pytest.mark.parametrize(
+    "first",
+    [{"text": "Hallo"}, {"text": ""}, verbose(" Hallo", 0.0), verbose("", 0.0)],
+    ids=["no-details", "empty-no-details", "placeholder-zero", "empty-placeholder-zero"],
+)
 def test_a_response_without_confidence_data_gets_no_second_transcription(tmp_path, monkeypatch, first):
     text, calls, _received, _timing = run_second_pass(tmp_path, monkeypatch, "doubtful", first, verbose(" Zweiter", -0.1))
     assert text == first["text"]
@@ -215,38 +263,58 @@ def test_a_response_without_confidence_data_gets_no_second_transcription(tmp_pat
 
 
 def test_always_sends_both_and_does_not_wait_for_the_second_when_the_first_is_confident(tmp_path, monkeypatch):
-    started = time.monotonic()
-    text, calls, received, timing = run_second_pass(tmp_path, monkeypatch, "always", verbose(" Erster", -0.1),
-                                                    verbose(" Zweiter", -0.05), second_delay=1.0)
-    assert time.monotonic() - started < 0.8
-    assert text == " Erster"
-    assert received[0]["second_pass"]["second"] == "not awaited"
-    assert timing.notes["second_pass"] == "first"
-    time.sleep(1.1)
-    assert [c["prompt"] for c in calls] == ["Long prompt.", ""] or [c["prompt"] for c in calls] == ["", "Long prompt."]
+    release = threading.Event()
+    entered = threading.Event()
+    finished = threading.Event()
+
+    def delayed_reply():
+        entered.set()
+        release.wait(5)
+        finished.set()
+        return verbose(" Zweiter", -0.05)
+
+    try:
+        text, calls, received, timing = run_second_pass(tmp_path, monkeypatch, "always", verbose(" Erster", -0.1), delayed_reply)
+        assert entered.wait(5) and not finished.is_set()
+        assert text == " Erster"
+        assert received[0]["second_pass"]["second"] == "not awaited"
+        assert timing.notes["second_pass"] == "first"
+        assert sorted(c["prompt"] for c in calls) == ["", "Long prompt."]
+    finally:
+        release.set()
 
 
 def test_always_takes_the_second_for_a_doubtful_first_and_falls_back_when_the_first_fails(tmp_path, monkeypatch):
-    text, _calls, received, _timing = run_second_pass(tmp_path, monkeypatch, "always", verbose(" Gäste,", -0.99),
-                                                      verbose(" Könntest du", -0.11), second_delay=0.2)
+    text, _calls, received, _timing = run_second_pass(
+        tmp_path, monkeypatch, "always", verbose(" Gäste,", -0.99), verbose(" Könntest du", -0.11)
+    )
     assert text == " Könntest du"
     assert received[0]["second_pass"]["chosen"] == "second"
-    text, _calls, received, _timing = run_second_pass(tmp_path, monkeypatch, "always", RuntimeError("timeout"),
-                                                      verbose(" Könntest du", -0.11))
+    text, _calls, received, _timing = run_second_pass(
+        tmp_path, monkeypatch, "always", RuntimeError("timeout"), verbose(" Könntest du", -0.11)
+    )
     assert text == " Könntest du"
-    assert received[0]["second_pass"]["first"] == {"error": "timeout"}
+    assert received[0]["second_pass"]["first"] == {"error": "RuntimeError"}
 
 
 def test_result_balloon_lists_the_notes_and_stays_longer():
     pytest.importorskip("PyQt6")
     from app.controllers.transcription import TranscriptionPipeline
-    texts = {"transcription_done_message": "Done", "result_note_logprob": "avg {value}",
-             "result_note_second_pass_second": "2nd used", "result_note_hedge_won": "2nd connection"}
+
+    texts = {
+        "transcription_done_message": "Done",
+        "result_note_logprob": "avg {value}",
+        "result_note_second_pass_second": "2nd used",
+        "result_note_hedge_won": "2nd connection",
+    }
     shown = []
-    fake = SimpleNamespace(_ctx=SimpleNamespace(tr=lambda key, **kw: texts[key].format(**kw)),
-                           _config={"transcription_second_pass_logprob": -0.5},
-                           _notifier=SimpleNamespace(show=lambda message, ms, check, detail="", detail_level="":
-                                                     shown.append((message, ms, detail, detail_level))))
+    fake = SimpleNamespace(
+        _ctx=SimpleNamespace(tr=lambda key, **kw: texts[key].format(**kw)),
+        _config={"transcription_second_pass_logprob": -0.5},
+        _notifier=SimpleNamespace(
+            show=lambda message, ms, check, detail="", detail_level="": shown.append((message, ms, detail, detail_level))
+        ),
+    )
 
     def show(**notes):
         timing = OperationTiming("recording")
@@ -256,7 +324,11 @@ def test_result_balloon_lists_the_notes_and_stays_longer():
 
     assert show() == ("Done", 1000, "", "")
     assert show(avg_logprob=-0.1234, second_pass="second", hedge_winner=2) == (
-        "Done", 1440, "avg -0.12 · 2nd used · 2nd connection", "warn")
+        "Done",
+        1440,
+        "avg -0.12 · 2nd used · 2nd connection",
+        "warn",
+    )
     assert show(avg_logprob=-0.2)[3] == "good"
     assert show(avg_logprob=-0.4)[3] == "warn"
     assert show(avg_logprob=-0.6)[3] == "bad"

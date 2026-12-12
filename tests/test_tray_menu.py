@@ -1,25 +1,25 @@
 """Tray menu: a click right after the menu opens does not trigger the entry under the pointer."""
+
 from __future__ import annotations
+
+from unittest.mock import Mock
 
 import pytest
 
-QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
+pytest.importorskip("PyQt6.QtWidgets")
 
 from PyQt6.QtCore import QPoint, Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 
-from app.ui import theme  # noqa: E402
+from app.ui import theme, tray_menu  # noqa: E402
 from app.ui.tray_menu import CLICK_GUARD_S, BadgeTrayMenu  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("delete_windows_after_test")
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-
-
-def test_a_stray_click_right_after_opening_does_not_quit(qapp):
+def test_a_stray_click_right_after_opening_does_not_quit(qapp, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(tray_menu, "time", Mock(monotonic=lambda: now))
     menu = BadgeTrayMenu(None, lambda: theme.palette(False))
     quits = []
     quit_action = menu.addAction("Quit")
@@ -31,6 +31,6 @@ def test_a_stray_click_right_after_opening_does_not_quit(qapp):
     QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=center)
     assert not quits
 
-    QTest.qWait(int(CLICK_GUARD_S * 1000) + 100)
+    now += CLICK_GUARD_S + 0.1
     QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=center)
     assert quits

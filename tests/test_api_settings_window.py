@@ -1,4 +1,5 @@
 """Provider-first API sections of the settings window (offscreen Qt, temporary config)."""
+
 from __future__ import annotations
 
 import json
@@ -6,15 +7,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
+pytest.importorskip("PyQt6.QtWidgets")
 
-from app.audio.store import RecordingStore  # noqa: E402
-from app.context import AppContext  # noqa: E402
 from app.controllers.local_engine import LOCAL_ENGINE_SUPPORTED  # noqa: E402
 from app.core.api_keys import LOCAL_ENDPOINT  # noqa: E402
-from app.core.config_store import ConfigStore  # noqa: E402
-from app.core.hotkeys import normalize_hotkey_string  # noqa: E402
-from app.ui.settings.window import SettingsWindow  # noqa: E402
 
 CUSTOM_URL = "http://127.0.0.1:9/v1/audio/transcriptions"
 PROFILES = [
@@ -24,32 +20,18 @@ PROFILES = [
 ]
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-
-
 @pytest.fixture
-def make_window(qapp, tmp_path):
-    windows = []
-
+def make_window(settings_window, tmp_path):
     def build(**config):
-        path = tmp_path / "config.json"
-        if not path.exists():
-            base = {"api_key_profiles": PROFILES, "ui_language": "en",
-                    "api_endpoint": "https://api.groq.com/openai/v1/audio/transcriptions",
-                    "rephrasing_api_url": "https://api.groq.com/openai/v1/chat/completions"}
-            path.write_text(json.dumps({**base, **config}), encoding="utf-8")
-        ctx = AppContext(ConfigStore(str(path), normalize_hotkey_string), RecordingStore(str(tmp_path)))
-        recording = Mock(selectable_input_devices=Mock(return_value=[]))
-        window = SettingsWindow(ctx, recording=recording, hotkeys=Mock(), files=Mock(log_file_exists=Mock(return_value=False)),
-                                quit_app=Mock())
-        windows.append(window)
-        return window, path
+        window = settings_window(
+            api_key_profiles=PROFILES,
+            api_endpoint="https://api.groq.com/openai/v1/audio/transcriptions",
+            rephrasing_api_url="https://api.groq.com/openai/v1/chat/completions",
+            **config,
+        )
+        return window, tmp_path / "config.json"
 
-    yield build
-    for window in windows:
-        window.deleteLater()
+    return build
 
 
 def save(window):
@@ -126,8 +108,7 @@ def test_choosing_the_automatic_key_explicitly_is_stored_as_automatic(make_windo
     assert window.rephrasing_key_profile_selector.isHidden()
 
 
-
-def test_connection_test_runs_off_the_gui_thread_and_ignores_clicks_meanwhile(make_window, qapp):
+def test_connection_test_runs_off_the_gui_thread_and_ignores_clicks_meanwhile(make_window):
     import threading
 
     window, _path = make_window()
@@ -141,9 +122,11 @@ def test_connection_test_runs_off_the_gui_thread_and_ignores_clicks_meanwhile(ma
         release.wait(5)
         return "ok", ""
 
-    with (patch("app.ui.connection_tester.net.run_transcription_connection_test", side_effect=slow_probe),
-          patch("app.ui.connection_tester.request") as internet,
-          patch("app.ui.connection_tester.message_dialog") as message_box):
+    with (
+        patch("app.ui.connection_tester.net.run_transcription_connection_test", side_effect=slow_probe),
+        patch("app.ui.connection_tester.request") as internet,
+        patch("app.ui.connection_tester.message_dialog") as message_box,
+    ):
         tester.test_transcription()
         assert tester.busy and not button.isEnabled()
         assert button.text() == window.translator.tr("api_test_testing_button")
@@ -162,6 +145,7 @@ def test_a_tray_provider_switch_saves_only_the_switch_and_keeps_the_chosen_custo
     switched = Mock()
     window.transcription_provider_switched.connect(switched)
     window.prompt_input.setPlainText("an unsaved prompt edit")
+    window.api_endpoint_input.setText("https://unsaved.example")
     window.select_transcription_provider("custom")
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["api_endpoint"] == CUSTOM_URL
@@ -175,7 +159,8 @@ def test_a_tray_provider_switch_saves_only_the_switch_and_keeps_the_chosen_custo
 @pytest.mark.skipif(not LOCAL_ENGINE_SUPPORTED, reason="no local engine on this platform")
 def test_a_tray_switch_to_local_turns_the_engine_on_and_saves_that(make_window):
     window, path = make_window(local_engine_enabled=False)
-    with patch.object(window._local_engine_tab, "_ensure_packages", return_value=True):
+    # The provider switch must be testable without probing the host's GPU in a child process.
+    with patch.object(window._local_engine_tab, "_ensure_packages", return_value=True), patch.object(window.local_engine, "detect_devices"):
         assert window.select_transcription_provider("local")
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["api_endpoint"] == LOCAL_ENDPOINT and saved["local_engine_enabled"] is True
@@ -186,3 +171,15 @@ def test_a_declined_engine_install_keeps_the_provider(make_window):
     with patch.object(window._local_engine_tab, "_ensure_packages", return_value=False):
         assert not window.select_transcription_provider("local")
     assert json.loads(path.read_text(encoding="utf-8"))["api_endpoint"].startswith("https://api.groq.com/")
+
+
+def test_custom_key_follows_only_same_origin_edits(make_window):
+    window, _ = make_window()
+    window.api_endpoint_input.setText("https://SERVER.example:443/a")
+    keys = window.transcription_key_profile_selector
+    keys.setCurrentIndex(keys.findData("c1"))
+    window.api_endpoint_input.setText("https://server.example/b")
+    assert window._ui_api_key("transcription") == "custom-test-key"
+    window.api_endpoint_input.setText("https://server.example:444/b")
+    assert not window._ui_key_ready("transcription")
+    assert window._ui_api_key("transcription") == ""

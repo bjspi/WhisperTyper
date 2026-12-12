@@ -1,4 +1,5 @@
 """Credential migration, explicit provider scoping and optional Groq round-robin rotation."""
+
 from __future__ import annotations
 
 from copy import deepcopy
@@ -21,11 +22,16 @@ from app.core.api_keys import (
 from app.core.constants import DEFAULT_CONFIG
 
 
-@pytest.mark.parametrize("key,expected", [
-    ("", ""), ("short", "•••••"), ("12345678901234", "•" * 14),
-    ("1234567890HIDDENabcd", "1234567890••••••abcd"),
-    (" 1234567890HIDDENabcd ", "1234567890••••••abcd"),
-])
+@pytest.mark.parametrize(
+    "key,expected",
+    [
+        ("", ""),
+        ("short", "•••••"),
+        ("12345678901234", "•" * 14),
+        ("1234567890HIDDENabcd", "1234567890••••••abcd"),
+        (" 1234567890HIDDENabcd ", "1234567890••••••abcd"),
+    ],
+)
 def test_masked_api_key(key, expected):
     assert masked_api_key(key) == expected
 
@@ -70,7 +76,7 @@ def test_adding_legacy_key_preserves_existing_profiles_and_explicit_selection():
     config["api_key"] = "gsk-legacy-new"
     existing = deepcopy(config["api_key_profiles"])
     assert migrate_api_keys(config)
-    assert config["api_key_profiles"][:len(existing)] == existing
+    assert config["api_key_profiles"][: len(existing)] == existing
     assert config["transcription_key_profile_id"] == "b"
     assert config["api_key_profiles"][-1]["key"] == "gsk-legacy-new"
 
@@ -104,7 +110,9 @@ def rotation_config():
     config.update(
         api_endpoint="https://api.groq.com/openai/v1/audio/transcriptions",
         rephrasing_api_url="https://api.groq.com/openai/v1/chat/completions",
-        transcription_key_profile_id="b", rephrasing_key_profile_id="a", groq_key_rotation=True,
+        transcription_key_profile_id="b",
+        rephrasing_key_profile_id="a",
+        groq_key_rotation=True,
         api_key_profiles=[
             {"id": "a", "name": "First", "provider": "groq", "key": "gsk-test-a"},
             {"id": "b", "name": "Second", "provider": "groq", "key": "gsk-test-b"},
@@ -175,30 +183,67 @@ def test_single_key_and_surrounding_whitespace_are_safe():
     assert rotation.next_key(config) == rotation.next_key(config) == "gsk-test-b"
 
 
-@pytest.mark.parametrize("provider, key, warning", [
-    ("openai", "sk-proj-abc", None), ("openai", "gsk-abc", "validation_openai_key_prefix"),
-    ("groq", " GSK_abc", None), ("groq", "sk-abc", "validation_groq_key_prefix"), ("custom", "anything", None),
-])
+@pytest.mark.parametrize(
+    "provider, key, warning",
+    [
+        ("openai", "sk-proj-abc", None),
+        ("openai", "gsk-abc", "validation_openai_key_prefix"),
+        ("groq", " GSK_abc", None),
+        ("groq", "sk-abc", "validation_groq_key_prefix"),
+        ("custom", "anything", None),
+    ],
+)
 def test_key_format_warning_is_a_hint_per_provider(provider, key, warning):
     assert key_format_warning(provider, key) == warning
 
 
-@pytest.mark.parametrize("url,local", [
-    ("http://localhost:8000/v1/audio/transcriptions", True), ("http://LOCALHOST./x", True),
-    ("http://127.0.0.1:9000/x", True), ("http://127.1.2.3/x", True), ("http://[::1]:8000/x", True),
-    ("http://whisper.localhost/x", True), ("http://192.168.1.5/x", False), ("https://api.groq.com/x", False),
-    ("http://localhost.example.com/x", False), ("not a url", False),
-])
+@pytest.mark.parametrize(
+    "url,local",
+    [
+        ("http://localhost:8000/v1/audio/transcriptions", True),
+        ("http://LOCALHOST./x", True),
+        ("http://127.0.0.1:9000/x", True),
+        ("http://127.1.2.3/x", True),
+        ("http://[::1]:8000/x", True),
+        ("http://whisper.localhost/x", True),
+        ("http://192.168.1.5/x", False),
+        ("https://api.groq.com/x", False),
+        ("http://localhost.example.com/x", False),
+        ("not a url", False),
+    ],
+)
 def test_local_endpoints_are_recognized(url, local):
     assert is_local_endpoint(url) is local
 
 
 def test_a_custom_endpoint_can_go_without_a_key():
-    config = {"api_endpoint": "http://localhost:8000/v1/audio/transcriptions", "api_key_profiles": [],
-              "transcription_key_profile_id": NO_KEY_PROFILE_ID}
+    config = {
+        "api_endpoint": "http://localhost:8000/v1/audio/transcriptions",
+        "api_key_profiles": [],
+        "transcription_key_profile_id": NO_KEY_PROFILE_ID,
+    }
     assert transcription_configured(config)
     assert selected_api_key(config, "transcription") == ""
     assert GroqKeyRotation().next_key(config) == ""
     assert auth_headers("") == {} and auth_headers("k") == {"Authorization": "Bearer k"}
     # Official providers always need a key.
     assert not transcription_configured({**config, "api_endpoint": "https://api.openai.com/v1/audio/transcriptions"})
+
+
+@pytest.mark.parametrize("hedging,quality", [(False, False), (True, False), (True, True)])
+def test_backups_do_not_advance_the_next_primary(hedging, quality):
+    from app.services.transcription_requests import build_request, configured_target
+
+    config = rotation_config()
+    config.update(
+        api_key_profiles=config["api_key_profiles"][: 3 if quality else 2],
+        transcription_hedging=hedging,
+        transcription_second_pass="always" if quality else "off",
+        model="whisper-large-v3",
+    )
+    rotation = GroqKeyRotation()
+    requests = [build_request(config, "a.wav", configured_target(config), rotation, str(i), "wav") for i in range(4)]
+    expected = "bcab" if quality else "baba"
+    assert [r.api_key for r in requests] == [f"gsk-test-{key}" for key in expected]
+    assert requests[0].hedge_api_key == (requests[1].api_key if hedging else None)
+    assert requests[0].second_pass_api_key == (requests[2].api_key if quality else None)

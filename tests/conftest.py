@@ -5,18 +5,43 @@ rest of the run (hundreds of windows, ~14,000 widgets), and each later styleshee
 repolish all of them, which made the Qt tests slower and slower. Module scope keeps the windows
 of module-scoped fixtures alive while their tests run.
 """
+
 from __future__ import annotations
 
+import copy
 import importlib.util
+import json
+import os
+from pathlib import Path
 from typing import Dict, Iterator, Optional, Set
+from unittest.mock import Mock
 
 import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
     from PyQt6.QtCore import QCoreApplication, QEvent
     from PyQt6.QtWidgets import QApplication
 except ImportError:  # The lightweight CI matrix runs without Qt.
     QApplication = None  # type: ignore[assignment,misc]
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _noninteractive_windows_errors():
+    """Let pytest report a crashed worker without blocking on a Windows error dialog."""
+    if os.name != "nt":
+        yield
+        return
+    import ctypes
+
+    kernel = ctypes.windll.kernel32
+    previous = kernel.GetErrorMode()
+    kernel.SetErrorMode(previous | 0x0002)  # SEM_NOGPFAULTERRORBOX
+    try:
+        yield
+    finally:
+        kernel.SetErrorMode(previous)
 
 
 def _reset_singletons() -> None:
@@ -89,3 +114,71 @@ def delete_windows_after_test() -> Iterator[None]:
     before = _windows_now()
     yield
     _delete_windows_opened_since(before)
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """Keep one application alive per worker, even when running a single Qt module."""
+    if QApplication is None:
+        pytest.skip("PyQt6 is not installed")
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def settings_window(qapp, tmp_path: Path, delete_windows_after_test, monkeypatch, request):
+    """Build the real form with isolated settings. A second open reads the saved file."""
+    from app.audio.store import RecordingStore
+    from app.context import AppContext
+    from app.core.config_store import ConfigStore
+    from app.core.hotkeys import normalize_hotkey_string
+    from app.ui.settings.window import SettingsWindow
+
+    # Only the probe test needs to simulate a local FFmpeg installation.
+    monkeypatch.setattr("app.ui.settings.transcription_page.resolve_ffmpeg", lambda _path: None)
+    path = tmp_path / "config.json"
+
+    def open_window(**config):
+        if not path.exists():
+            path.write_text(json.dumps({"ui_language": "en", **config}), encoding="utf-8")
+        ctx = AppContext(ConfigStore(str(path), normalize_hotkey_string), RecordingStore(str(tmp_path)))
+        window = SettingsWindow(
+            ctx,
+            recording=Mock(selectable_input_devices=Mock(return_value=[])),
+            hotkeys=Mock(),
+            files=Mock(log_file_exists=Mock(return_value=False)),
+            quit_app=Mock(),
+        )
+        # The standalone form owns its controller. Stop child processes before Qt deletes the form.
+        request.addfinalizer(window.local_engine.shutdown)
+        return window
+
+    return open_window
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+    """A disposable checkout with a fixed identity for commits and annotated tags."""
+    from app.services.gitutil import git_available
+    from tests.git_repo import git
+
+    if not git_available():
+        pytest.skip("git is not installed")
+    git(tmp_path, "init", "--quiet", "--initial-branch=main")
+    git(tmp_path, "config", "user.name", "bjspi")
+    git(tmp_path, "config", "user.email", "43368639+bjspi@users.noreply.github.com")
+    return tmp_path
+
+
+@pytest.fixture
+def app_context(qapp, tmp_path):
+    """Controller tests get independent defaults, a temporary recording store and no disk settings."""
+    from app.audio.store import RecordingStore
+    from app.context import AppContext
+    from app.core.constants import DEFAULT_CONFIG
+
+    config = copy.deepcopy(DEFAULT_CONFIG)
+    store = Mock(load_warnings=[], load=Mock(return_value=(config, False)), save=Mock(return_value=True))
+    ctx = AppContext(store, RecordingStore(str(tmp_path)))
+    ctx.notifier = Mock()
+    ctx.save_config_keys = Mock()
+    return ctx

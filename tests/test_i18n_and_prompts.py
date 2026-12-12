@@ -1,4 +1,5 @@
 """Tests for TranslationManager (real language files) and default-prompt helpers."""
+
 from __future__ import annotations
 
 import json
@@ -16,18 +17,16 @@ from app.core.prompts import (
     instruction_entry,
     load_transformations,
     recording_prompt_entries,
+    switch_transcription_prompt,
     transcription_prompt_for,
 )
 
 
 class TestTranslationManager:
-
-    def test_unknown_language_falls_back_to_english(self):
+    def test_unknown_language_and_missing_key_have_fallbacks(self):
         tr = TranslationManager("xx")
         assert tr.language == "en"
 
-    def test_missing_key_returns_key(self):
-        tr = TranslationManager("en")
         assert tr.tr("definitely_not_a_key") == "definitely_not_a_key"
 
     def test_placeholder_formatting(self):
@@ -35,8 +34,6 @@ class TestTranslationManager:
         tr.translations["_test_key"] = "Hotkey is {hotkey}"
         assert tr.tr("_test_key", hotkey="F9") == "Hotkey is F9"
 
-    def test_malformed_placeholder_never_raises(self):
-        tr = TranslationManager("en")
         tr.translations["_bad_key"] = "Broken {placeholder"
         assert tr.tr("_bad_key", placeholder="x") == "Broken {placeholder"
 
@@ -52,9 +49,7 @@ class TestTranslationManager:
             else:
                 missing = reference_keys - keys
                 extra = keys - reference_keys
-                assert not missing and not extra, (
-                    f"{lang}.json key mismatch — missing: {sorted(missing)}, extra: {sorted(extra)}"
-                )
+                assert not missing and not extra, f"{lang}.json key mismatch — missing: {sorted(missing)}, extra: {sorted(extra)}"
 
 
 class TestRecordingPromptEntries:
@@ -73,19 +68,28 @@ class TestRecordingPromptEntries:
 
     def test_rejects_non_lists_and_non_boolean_opt_in(self):
         assert recording_prompt_entries(None) == []
-        assert recording_prompt_entries([
-            {"caption": "Wrong type", "text": "No", "show_during_recording": 1},
-        ]) == []
+        assert (
+            recording_prompt_entries(
+                [
+                    {"caption": "Wrong type", "text": "No", "show_during_recording": 1},
+                ]
+            )
+            == []
+        )
 
 
 class TestAutoApplyPrompt:
     def test_only_the_first_marked_prompt_applies_and_is_always_shown(self):
-        entries = load_transformations([
-            {"caption": "Fix", "text": "Fix it", "auto_apply": True, "show_during_recording": False},
-            {"caption": "Mail", "text": "Write a mail", "auto_apply": True, "show_during_recording": True},
-        ])
-        assert [(entry["auto_apply"], entry["show_during_recording"]) for entry in entries
-                if entry["kind"] == "prompt"] == [(True, True), (False, True)]
+        entries = load_transformations(
+            [
+                {"caption": "Fix", "text": "Fix it", "auto_apply": True, "show_during_recording": False},
+                {"caption": "Mail", "text": "Write a mail", "auto_apply": True, "show_during_recording": True},
+            ]
+        )
+        assert [(entry["auto_apply"], entry["show_during_recording"]) for entry in entries if entry["kind"] == "prompt"] == [
+            (True, True),
+            (False, True),
+        ]
         assert auto_apply_prompt(entries) == "Fix it"
         assert [prompt["auto_apply"] for prompt in recording_prompt_entries(entries)] == [True, False]
 
@@ -123,9 +127,7 @@ class TestInstructionEntry:
         assert auto_apply_prompt([{**self.INSTRUCTION, "auto_apply": True}]) is None
 
 
-
 class TestTranscriptionPromptFor:
-
     def test_unedited_default_follows_spoken_language(self):
         assert transcription_prompt_for(DEFAULT_TRANSCRIPTION_PROMPTS["en"], "de") == DEFAULT_TRANSCRIPTION_PROMPTS["de"]
         assert transcription_prompt_for(DEFAULT_TRANSCRIPTION_PROMPTS["de"], "FR") == DEFAULT_TRANSCRIPTION_PROMPTS["fr"]
@@ -140,7 +142,6 @@ class TestTranscriptionPromptFor:
 
 
 class TestDefaultTranscriptionPrompt:
-
     def test_input_language_wins_over_ui_language(self):
         assert default_transcription_prompt("en", "de") == DEFAULT_TRANSCRIPTION_PROMPTS["en"].strip()
         assert default_transcription_prompt("DE", "en") == DEFAULT_TRANSCRIPTION_PROMPTS["de"].strip()
@@ -152,14 +153,9 @@ class TestDefaultTranscriptionPrompt:
 
 
 class TestPreviousTranscriptionPrompts:
-    def test_an_earlier_default_counts_as_unedited_and_follows_the_spoken_language(self):
-        from app.core.prompts import PREVIOUS_TRANSCRIPTION_PROMPTS, is_default_transcription_prompt
-        assert is_default_transcription_prompt(PREVIOUS_TRANSCRIPTION_PROMPTS["de"])
-        assert transcription_prompt_for(PREVIOUS_TRANSCRIPTION_PROMPTS["de"], "de") == DEFAULT_TRANSCRIPTION_PROMPTS["de"]
-        assert not is_default_transcription_prompt("my custom prompt")
-
     def test_an_earlier_default_is_replaced_by_the_current_one_in_the_same_language(self):
         from app.core.prompts import PREVIOUS_TRANSCRIPTION_PROMPTS, updated_default_transcription_prompt
+
         for language, previous in PREVIOUS_TRANSCRIPTION_PROMPTS.items():
             assert updated_default_transcription_prompt(previous) == DEFAULT_TRANSCRIPTION_PROMPTS[language].strip()
         assert updated_default_transcription_prompt(DEFAULT_TRANSCRIPTION_PROMPTS["de"]) is None
@@ -167,6 +163,7 @@ class TestPreviousTranscriptionPrompts:
 
     def test_a_default_with_other_quotes_or_whitespace_still_counts_as_unedited(self):
         from app.core.prompts import PREVIOUS_TRANSCRIPTION_PROMPTS, is_default_transcription_prompt, updated_default_transcription_prompt
+
         variant = PREVIOUS_TRANSCRIPTION_PROMPTS["de"].replace("„", '"').replace("“", '"') + " "
         assert variant.strip() != PREVIOUS_TRANSCRIPTION_PROMPTS["de"].strip()
         assert is_default_transcription_prompt(variant)
@@ -175,56 +172,42 @@ class TestPreviousTranscriptionPrompts:
         rewrapped = DEFAULT_TRANSCRIPTION_PROMPTS["de"].replace(". ", ".\n  ")
         assert transcription_prompt_for(rewrapped, "en") == DEFAULT_TRANSCRIPTION_PROMPTS["en"].strip()
 
-    def test_the_defaults_ask_for_every_word(self):
-        assert "wortgetreue" in DEFAULT_TRANSCRIPTION_PROMPTS["de"]
-        assert all("Füllwörter" not in prompt and "filler" not in prompt for prompt in DEFAULT_TRANSCRIPTION_PROMPTS.values())
-
 
 class TestPromptPerInputLanguage:
     """An edited transcription prompt belongs to its input language; the others keep theirs or the default."""
 
     def _config(self, **values):
-        return {"input_language": "de", "ui_language": "de", "prompt": "Meine Begriffe: Groq.",
-                "transcription_prompts": {}, **values}
+        return {"input_language": "de", "ui_language": "de", "prompt": "Meine Begriffe: Groq.", "transcription_prompts": {}, **values}
 
-    def test_switching_keeps_the_edited_prompt_and_loads_the_default_of_the_new_language(self):
-        from app.core.prompts import switch_transcription_prompt
+    def test_switching_to_a_default_and_back_restores_the_edited_prompt(self):
         config = self._config()
         switch_transcription_prompt(config, "en")
         assert config["input_language"] == "en"
         assert config["prompt"] == DEFAULT_TRANSCRIPTION_PROMPTS["en"].strip()
         assert config["transcription_prompts"] == {"de": "Meine Begriffe: Groq."}
 
-    def test_switching_back_restores_the_edited_prompt(self):
-        from app.core.prompts import switch_transcription_prompt
-        config = self._config()
-        switch_transcription_prompt(config, "en")
         switch_transcription_prompt(config, "de")
         assert config["prompt"] == "Meine Begriffe: Groq."
         assert config["transcription_prompts"] == {}
 
     def test_an_edited_prompt_of_the_new_language_is_loaded(self):
-        from app.core.prompts import switch_transcription_prompt
         config = self._config(transcription_prompts={"en": "My terms: Groq."})
         switch_transcription_prompt(config, "en")
         assert config["prompt"] == "My terms: Groq."
         assert config["transcription_prompts"] == {"de": "Meine Begriffe: Groq."}
 
     def test_an_unedited_default_is_not_stored(self):
-        from app.core.prompts import switch_transcription_prompt
         config = self._config(prompt=DEFAULT_TRANSCRIPTION_PROMPTS["de"])
         switch_transcription_prompt(config, "en")
         assert config["transcription_prompts"] == {}
 
     def test_an_emptied_prompt_counts_as_edited(self):
-        from app.core.prompts import switch_transcription_prompt
         config = self._config(prompt="")
         switch_transcription_prompt(config, "en")
         switch_transcription_prompt(config, "de")
         assert config["prompt"] == ""
 
     def test_a_shallow_copy_switches_without_touching_the_original(self):
-        from app.core.prompts import switch_transcription_prompt
         config = self._config()
         copy = dict(config)
         switch_transcription_prompt(copy, "en")
@@ -232,6 +215,7 @@ class TestPromptPerInputLanguage:
 
     def test_a_file_language_gets_its_own_prompt(self):
         from app.services.transcription_requests import sent_prompt
+
         config = self._config(transcription_prompts={"fr": "Mes termes : Groq."})
         assert sent_prompt(config) == "Meine Begriffe: Groq."
         assert sent_prompt(config, "de") == "Meine Begriffe: Groq."

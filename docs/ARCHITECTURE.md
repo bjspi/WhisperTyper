@@ -102,7 +102,7 @@ component's constructor documents its dependencies and tests can build it in iso
 |---|---|---|
 | `RecordingController` | microphone, warm-mic and on-demand capture, macOS recorder, prompt palette, push-to-talk flag | `state_changed(bool)` (tray icon, cancel action), `input_language_changed(str)` (settings form) |
 | `TranscriptionPipeline` | transcription/rephrasing requests, rephrase routing, replacements, batch, last result | direct calls into `TextOutput` |
-| `TextOutput` | SendInput / clipboard paste, delayed clipboard restore, selection reading | return values |
+| `TextOutput` | SendInput / clipboard paste, delayed clipboard restore, selection reading | completion callbacks |
 | `HotkeyController` | pynput / Win32 listeners, bindings, "Set hotkey" capture | `action_triggered(action, detected_ns)` |
 | `PostRephraseController` | floating prompt palette for selected text | direct calls |
 | `TrayController` | tray icon, menu, level meter (macOS), git updater | — |
@@ -133,11 +133,30 @@ marked `expert=True` and the expert pages hide, and a card without a visible row
 Hidden settings keep their values and stay in effect. The tray menu follows it too: config file, log, GitHub, marking a recording and the
 local engine's maintenance entries are expert tools (`app/core/expert_mode.py`), and so is the *Transcription provider* submenu, offered with the expert switch `tray_transcription_providers`. It lists the providers of the settings' selector, those without key or URL greyed out (`transcription_provider_ready`; choosing Local turns the engine on), and switches through the settings form (`ApiPage.select_transcription_provider`), so the form never holds a stale provider; only `api_endpoint` and `model` are saved. Tray menus ignore clicks for 0.4 s after opening (`BadgeTrayMenu`): the menu opens upwards with Quit under the pointer, where a stray touchpad tap would land. It is unrelated to the `expert` block of config.json, which has no GUI at all.
 
-**The recording hot path is a chain of direct calls on the GUI thread:** the queued hotkey
-signal reaches `RecordingController`, which stops capture (retaining the in-flight block),
-writes the WAV and calls `TranscriptionPipeline.start`; the worker's result handler calls
-`TextOutput.insert`. Signals are used only where a thread boundary or a UI reaction (tray
-icon, menus) requires them, so component boundaries add no queued hop or wait.
+**Recording and delivery.** The GUI stops capture and collects the in-flight block.
+A worker prepares the audio, applies the captured gain and publishes the completed WAV
+under a unique name. The GUI submits a request with the settings from stop time. A
+change to the transcription target, proxy, selected credential or active Groq key pool
+during preparation stops the upload. The saved WAV remains available for retranscription.
+Renaming a profile does not interrupt an upload. A selection belongs to one take.
+Cancelling the take invalidates a late selection callback.
+Each submission carries its delivery mode, language, selection, prompt, routing and
+correction rules. Retries reuse this context. A changed rephrase endpoint, key or
+proxy, or switching the feature off, cancels the planned chat request and delivers
+the transcript. A new attempt replaces the diagnostics owner for that path.
+
+The tray probes files on a worker. Duration reuse requires the same path, size,
+modification time, FFmpeg executable and upload limits. A new picker invalidates
+older callbacks. The pipeline processes accepted batches FIFO, carries a batch ID
+on each request and ignores duplicate completions. A dictation stays independent.
+The clipboard queue serializes selections, explicit copies and paste waits using
+Qt timers. A failed dispatch keeps the text available for Copy last transcription.
+
+Quit and restart stop new work, invalidate outstanding deliveries and poll the
+worker registry. After one two-second grace period, a warning appears and is logged. The
+event loop stays alive until outstanding operations finish. This includes HTTP
+warmup and parallel uploads. Restart launches the replacement after draining.
+A failed launch resumes listeners and warmup in the current instance.
 
 The optional language switch in the recording palette saves the selected input language for
 future takes and updates the settings form. When the take stops, the transcription request
@@ -151,7 +170,7 @@ uses the selected language.
 | pynput global listener | `HotkeyController` press/release handlers, Win32 in-hook suppression filter | `action_triggered` (queued) |
 | pynput capture listener | "Set hotkey" capture callbacks | capture preview/finish signals (queued) |
 | `WindowsHotkeyListener` | Win32 `RegisterHotKey` message loop | `action_triggered` (queued) |
-| `QThread` workers | One HTTP request each (transcription / rephrasing) | worker signals (`finished` / `empty` / `error`, queued) |
+| `QThread` workers | Audio preparation, file preflight, transcription and rephrasing | worker signals (`finished` / `empty` / `error`, queued) |
 | Audio capture thread | `stream.read()` loop, pre-roll ring buffer, level meter | `Notifier` (queued) |
 | SoundPlayer daemon threads | Short WAV effect playback (writes serialized by a lock) | — |
 
@@ -163,9 +182,9 @@ uses the selected language.
 2. **Workers receive value snapshots, never live references.** `TranscriptionWorker` and
    `RephrasingWorker` are constructed on the GUI thread with plain values copied out of
    the config, so a settings save can never race an in-flight request.
-3. **Per-request context travels with the request.** Each transcription carries its own
-   `output_mode` ("insert" vs. "clipboard") through the signal chain as a bound argument —
-   concurrent requests cannot clobber each other's delivery.
+3. **Per-request context travels with the request.** The result handler uses a frozen
+   delivery context. Recording retention skips sources with active readers. Temporary
+   uploads are reference counted across parallel attempts.
 4. **Shared collections are swapped, not mutated.** When hotkey listeners are rebuilt, the
    token/binding collections are replaced with fresh objects (an atomic reference swap)
    instead of being cleared under a reader.
@@ -187,7 +206,8 @@ sequenceDiagram
     C-->>C: read chunks, level meter, ring buffer
     OS->>L: key press (stop)
     L->>M: action_triggered
-    M->>M: retain tail, gain + resample (app/core/dsp), write WAV
+    M->>W: capture tail and stop-time settings
+    W-->>M: WAV ready after resampling and gain
     M->>W: TranscriptionPipeline.start → TranscriptionWorker(config snapshot)
     W->>API: multipart upload (AAC/FFmpeg compression if needed)
     API-->>W: transcription text
@@ -202,6 +222,11 @@ sequenceDiagram
 ```
 
 ## Design decisions worth knowing
+
+**Qt theme changes.** Apply window styles to the settings window. Install the global
+tooltip stylesheet once and update the palette roles through QToolTip. Reapplying
+the application stylesheet while closed overlays await deletion caused a native
+Qt crash during the theme-switch smoke test.
 
 - **Clipboard-based insertion.** Typing results via synthetic keystrokes breaks on
   non-ASCII text and IMEs; pasting via the clipboard is reliable. The user's original
@@ -271,9 +296,16 @@ sequenceDiagram
 
 ## Testing strategy
 
-The CI suite (`tests/`) targets the layers that are pure by construction — it runs
-headless on Linux/Windows/macOS without PyQt6, PortAudio or a display. Controllers are
-exercised with fakes where their behaviour matters (clipboard restore, SendInput fallback,
-capture tail retention, the recording → transcription → output milestones); the Qt-backed
-tests run in the Windows CI job. Listener lifecycles and platform quirks are kept thin
-and verified manually per platform (`tests/runtime_smoke.py` drives the real application).
+The lightweight CI matrix runs the core and service tests without Qt or audio devices.
+Keep pure cases collectable there. Put optional imports in the fixture that needs them
+or keep an entire widget suite in a separate module, as for onboarding.
+
+The full Windows job also runs the Qt and audio cases. Each pytest worker shares one
+offscreen application (`qapp`). Controller tests can use `app_context` for independent
+settings, a fake notifier and a temporary recording directory. Use `settings_window`
+when a test needs the real form and settings file. Reopening in one test reads its
+saved values. Teardown disposes the widgets before the next test builds a form.
+
+Keep integration tests for boundaries such as clipboard ownership, audio capture,
+worker signals and HTTP transport. Prefer observable output over lists of internal
+callbacks. The separate `tests/runtime_smoke.py` script drives the composed application.

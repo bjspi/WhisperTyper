@@ -1,12 +1,11 @@
 """The self-update only treats the project root itself as a git checkout, and spots a rewritten release."""
+
 from __future__ import annotations
 
-import subprocess
 import sys
 
-import pytest
-
 from app.services import gitutil
+from tests.git_repo import git
 
 
 def test_a_git_directory_in_the_project_root_is_a_checkout(tmp_path, monkeypatch):
@@ -41,30 +40,23 @@ def test_a_frozen_build_is_never_a_checkout(tmp_path, monkeypatch):
     assert gitutil.find_git_root() is None
 
 
-def _git(cwd, *arguments: str) -> None:
-    subprocess.run(["git", *arguments], cwd=cwd, check=True, capture_output=True)
+def _release(checkout, tag: str) -> None:
+    """Different commit messages give the orphan release its own history."""
+    git(checkout, "add", "-A")
+    git(checkout, "commit", "-q", "-m", tag)
+    git(checkout, "tag", tag)
 
 
-def _release(checkout, tag: str, email: str) -> None:
-    """Commit the checkout's files as ``tag`` with the given author (a history rewrite changes it)."""
-    _git(checkout, "add", "-A")
-    _git(checkout, "-c", "user.name=Maintainer", "-c", f"user.email={email}", "commit", "-q", "-m", tag)
-    _git(checkout, "tag", "-f", tag)
-
-
-@pytest.mark.skipif(not gitutil.git_available(), reason="git is not installed")
-def test_only_an_untouched_checkout_of_a_rewritten_release_is_pristine(tmp_path):
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    _git(checkout, "init", "-q")
+def test_only_an_untouched_checkout_of_a_rewritten_release_is_pristine(repository):
+    checkout = repository
     (checkout / ".gitignore").write_text("config.json\n")
     (checkout / "app.py").write_text("print('v1')\n")
-    _release(checkout, "v1.0.0", "old@example.com")
+    _release(checkout, "v1.0.0")
     (checkout / "config.json").write_text("{}")  # Ignored files never count.
     # The rewritten tag: same files, a new commit without a common ancestor.
-    _git(checkout, "checkout", "-q", "--orphan", "rewritten")
-    _release(checkout, "v1.0.0-new", "new@example.com")
-    _git(checkout, "checkout", "-q", "v1.0.0")
+    git(checkout, "checkout", "-q", "--orphan", "rewritten")
+    _release(checkout, "v1.0.0-new")
+    git(checkout, "checkout", "-q", "v1.0.0")
     root = str(checkout)
 
     assert gitutil.is_pristine_release(root, "refs/tags/v1.0.0-new")

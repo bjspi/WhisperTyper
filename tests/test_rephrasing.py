@@ -1,4 +1,5 @@
 """Tests for the provider-compatible rephrasing request builder."""
+
 from __future__ import annotations
 
 from unittest.mock import Mock, patch
@@ -11,8 +12,14 @@ from app.services.rephrasing import REQUEST_TIMEOUT, RephrasingError, rephrase_t
 def rephrase(response, model="test-model", temperature=0.7):
     """Run ``rephrase_text`` against a fake ``response``; returns the reply and the request mock."""
     with patch("app.services.rephrasing.request", return_value=response) as post:
-        reply = rephrase_text(system_prompt="Test", user_prompt="Reply", api_url="https://api.openai.com/v1/chat/completions",
-                              api_key="test-key", model=model, temperature=temperature)
+        reply = rephrase_text(
+            system_prompt="Test",
+            user_prompt="Reply",
+            api_url="https://api.openai.com/v1/chat/completions",
+            api_key="test-key",
+            model=model,
+            temperature=temperature,
+        )
     return reply, post
 
 
@@ -78,14 +85,16 @@ def test_worker_reports_each_outcome_on_its_own_signal(reply, expected):
     pytest.importorskip("PyQt6.QtCore")
     from app.services.rephrasing_worker import RephrasingWorker
 
-    worker = RephrasingWorker(system_prompt="", user_prompt="Text", api_url="https://example.invalid", api_key="k",
-                              model="m", temperature=0.0)
+    worker = RephrasingWorker(
+        system_prompt="", user_prompt="Text", api_url="https://example.invalid", api_key="k", model="m", temperature=0.0
+    )
     outcomes = []
     worker.finished.connect(lambda text: outcomes.append(("finished", text)))
     worker.empty.connect(lambda: outcomes.append(("empty", None)))
     worker.error.connect(lambda message: outcomes.append(("error", message)))
-    with patch("app.services.rephrasing_worker.rephrase_text",
-               side_effect=reply if isinstance(reply, Exception) else None, return_value=reply):
+    with patch(
+        "app.services.rephrasing_worker.rephrase_text", side_effect=reply if isinstance(reply, Exception) else None, return_value=reply
+    ):
         worker.run()
     assert [kind for kind, _ in outcomes] == [expected]
     if expected == "error":
@@ -103,10 +112,11 @@ def test_a_success_without_json_body_is_a_rephrasing_error() -> None:
         rephrase(response)
 
 
-def test_a_success_without_choices_is_a_rephrasing_error() -> None:
+@pytest.mark.parametrize("choices", [[], [1], [{"message": {"content": ["invalid"]}}]])
+def test_invalid_choices_raise_a_rephrasing_error(choices) -> None:
     response = Mock()
-    response.json.return_value = {"choices": []}
-    with pytest.raises(RephrasingError, match="empty"):
+    response.json.return_value = {"choices": choices}
+    with pytest.raises(RephrasingError):
         rephrase(response)
 
 

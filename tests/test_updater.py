@@ -1,14 +1,13 @@
 """Git self-update processes: no terminal prompts, a watchdog, and only a missing git ends a pull early."""
+
 from __future__ import annotations
 
-import os
 import sys
 import time
 
 import pytest
 
 pytest.importorskip("PyQt6.QtWidgets")
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QProcess  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
@@ -17,7 +16,7 @@ from app.services import updater as updater_module  # noqa: E402
 from app.services.releases import Release  # noqa: E402
 from app.services.updater import GitUpdater  # noqa: E402
 
-QAPP = QApplication.instance() or QApplication([])
+pytestmark = pytest.mark.usefixtures("qapp")
 
 
 def make_updater(monkeypatch, tmp_path) -> GitUpdater:
@@ -36,7 +35,7 @@ def test_git_processes_never_prompt_and_are_killed_when_hung(monkeypatch, tmp_pa
     assert process.waitForStarted(5000)
     deadline = time.monotonic() + 10
     while not outcomes and time.monotonic() < deadline:
-        QAPP.processEvents()
+        QApplication.processEvents()
         time.sleep(0.01)
     assert outcomes and outcomes[0][1] == QProcess.ExitStatus.CrashExit
     process.deleteLater()
@@ -134,7 +133,6 @@ def test_updates_move_the_checkout_to_the_release_tag(monkeypatch, tmp_path):
     assert started[-1][-2][:2] == ["stash", "push"]
     assert started[-1][-1] == ["reset", "--hard", "refs/tags/v0.16.0"]
     assert updater.target == Release(0, 16, 0)
-
 
 
 def test_a_checkout_of_a_rewritten_release_moves_to_the_new_one(monkeypatch, tmp_path):

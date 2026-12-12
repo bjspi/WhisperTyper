@@ -1,4 +1,5 @@
 """Regression tests for rich clipboard capture and restoration."""
+
 from __future__ import annotations
 
 import logging
@@ -43,6 +44,22 @@ class ClipboardHarness(TextOutput):
         self.on_simulated_key = lambda _char: None
         self._restore_timer = FakeTimer(self.restore_clipboard_now)
 
+    def _delay(self, seconds: float) -> None:
+        self.wait(seconds)
+        self._advance()
+
+    wait = staticmethod(lambda seconds: None)
+
+    def insert_now(self, text: str, timing: Any = clipboard_module.NO_TIMING) -> bool:
+        results: list[bool] = []
+        self.insert(text, timing, done=results.append)
+        return results[0]
+
+    def selection_now(self, select_all_first: bool = False) -> str:
+        results: list[str] = []
+        self.get_selected_text(results.append, select_all_first)
+        return results[0]
+
     def _simulate_key_combination(self, char: str) -> bool:
         """Expose simulated copy/paste keys to each test without touching the OS."""
         self.on_simulated_key(char)
@@ -86,7 +103,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> tuple[ClipboardHarness, FakeClip
 
     monkeypatch.setattr(snapshot_module, "QApplication", FakeApplication)
     monkeypatch.setattr(clipboard_module, "is_MACOS", False)
-    monkeypatch.setattr(clipboard_module.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(clipboard_module.paste_diagnostics, "clipboard_sequence", lambda: 0)
 
     def copy_text(text: str) -> None:
         mime_data = QMimeData()
@@ -178,7 +195,7 @@ def test_insert_path_keeps_text_until_delayed_restore_even_when_paste_simulation
         raise RuntimeError("synthetic paste failure")
 
     output.on_simulated_key = fail_on_paste
-    output.insert("temporary transcription")
+    output.insert_now("temporary transcription")
 
     assert clipboard.mimeData().text() == "temporary transcription"
     assert output._restore_timer.delay_ms == 500
@@ -190,10 +207,10 @@ def test_insert_path_keeps_text_until_delayed_restore_even_when_paste_simulation
     assert restored_image.pixelColor(1, 1) == QColor(17, 91, 203, 177)
 
 
-def test_selected_text_path_restores_non_text_clipboard(
-    harness: tuple[ClipboardHarness, FakeClipboard],
-) -> None:
+@pytest.mark.parametrize("restore_clipboard", [True, False])
+def test_reading_a_selection_always_restores_the_original_clipboard(harness, restore_clipboard):
     output, clipboard = harness
+    output.config["restore_clipboard"] = restore_clipboard
     original_mime = QMimeData()
     original_mime.setData("application/x-whispertyper-test", QByteArray(b"original blob"))
     original_mime.setImageData(_make_test_image())
@@ -206,7 +223,7 @@ def test_selected_text_path_restores_non_text_clipboard(
         clipboard.setMimeData(selected_mime)
 
     output.on_simulated_key = copy_selection
-    selected = output.get_selected_text()
+    selected = output.selection_now()
 
     assert selected == "selected for rephrasing"
     assert bytes(clipboard.mimeData().data("application/x-whispertyper-test")) == b"original blob"
@@ -217,9 +234,9 @@ def test_commit_timings_separate_paste_dispatch_from_existing_waits(harness, mon
     output, clipboard = harness
     clock = [1_000_000_000]
     monkeypatch.setattr("app.core.timing.time.perf_counter_ns", lambda: clock[0])
-    monkeypatch.setattr(clipboard_module.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + int(seconds * 1e9)))
+    monkeypatch.setattr(output, "wait", lambda seconds: clock.__setitem__(0, clock[0] + int(seconds * 1e9)))
     timing = OperationTiming("recording")
-    assert output.insert("private transcript", timing=timing)
+    assert output.insert_now("private transcript", timing=timing)
     events = timing._events
     assert events["paste_dispatch_start"] - events["clipboard_write_end"] == 100_000_000
     assert events["paste_settle_end"] - events["paste_dispatch_end"] == 100_000_000
@@ -247,7 +264,7 @@ def test_failed_commit_does_not_invent_success_and_preserves_restore(harness, mo
     else:
         monkeypatch.setattr(output, "_simulate_key_combination", lambda _char: False)
     timing = OperationTiming("recording")
-    assert not output.insert("private transcript", timing=timing)
+    assert not output.insert_now("private transcript", timing=timing)
     assert "text_commit_failed" in timing._events
     assert "text_commit_end" not in timing._events
     assert "paste_dispatch_end" not in timing._events
@@ -266,10 +283,10 @@ def test_direct_input_preserves_rich_clipboard_and_has_no_paste_waits(harness, m
     copy = Mock(side_effect=AssertionError("Direct input must not touch clipboard"))
     monkeypatch.setattr(clipboard_module.copykitten, "copy", copy)
     monkeypatch.setattr(output, "_capture_clipboard_state", copy)
-    monkeypatch.setattr(clipboard_module.time, "sleep", copy)
+    monkeypatch.setattr(output, "wait", copy)
     monkeypatch.setattr(output, "_simulate_key_combination", copy)
     timing = OperationTiming("recording")
-    assert output.insert("ä🦄文", timing)
+    assert output.insert_now("ä🦄文", timing)
     send.assert_called_once_with("ä🦄文")
     assert clipboard.mimeData() is original
     assert not output._restore_timer.active
@@ -289,7 +306,7 @@ def test_direct_rejection_can_fallback_to_existing_paste(harness, monkeypatch, r
     paste = Mock()
     output.on_simulated_key = paste
     timing = OperationTiming("recording")
-    assert output.insert("text", timing)
+    assert output.insert_now("text", timing)
     paste.assert_called_once_with("v")
     assert clipboard.mimeData().text() == "text"
     assert output._restore_timer.active
@@ -310,7 +327,7 @@ def test_partial_or_unknown_failure_never_duplicates_text(harness, monkeypatch, 
     paste = Mock()
     output.on_simulated_key = paste
     timing = OperationTiming("recording")
-    assert not output.insert("text", timing)
+    assert not output.insert_now("text", timing)
     paste.assert_not_called()
     output.notify.assert_called_once()
     assert clipboard.mimeData() is original
@@ -327,7 +344,7 @@ def test_saved_windows_option_has_no_effect_off_windows(harness, monkeypatch):
     send = Mock(side_effect=AssertionError("Windows mode unavailable"))
     monkeypatch.setattr(clipboard_module, "send_unicode_text", send)
     timing = OperationTiming("recording")
-    assert output.insert("text", timing)
+    assert output.insert_now("text", timing)
     send.assert_not_called()
     assert clipboard.mimeData().text() == "text"
     assert "sendinput_dispatch_start" not in timing._events
@@ -342,9 +359,9 @@ def test_fast_paste_skips_waits_but_keeps_a_later_clipboard_restore(harness, mon
     output.config["fast_paste"] = fast
     monkeypatch.setattr(clipboard_module, "is_WINDOWS", True)
     waits = Mock()
-    monkeypatch.setattr(clipboard_module.time, "sleep", waits)
+    monkeypatch.setattr(output, "wait", waits)
     timing = OperationTiming("recording")
-    assert output.insert("text", timing)
+    assert output.insert_now("text", timing)
     # Fast paste keeps only its short configurable pause (default 5 ms) before Ctrl+V.
     assert [call.args[0] for call in waits.call_args_list] == ([0.005] if fast else [0.1, 0.1])
     assert output._restore_timer.delay_ms == (600 if fast else 500)
@@ -360,8 +377,8 @@ def test_fast_paste_delay_is_configurable_and_clamped(harness, monkeypatch, conf
     output.config.update(fast_paste=True, fast_paste_delay_ms=configured)
     monkeypatch.setattr(clipboard_module, "is_WINDOWS", True)
     waits = Mock()
-    monkeypatch.setattr(clipboard_module.time, "sleep", waits)
-    assert output.insert("text", OperationTiming("recording"))
+    monkeypatch.setattr(output, "wait", waits)
+    assert output.insert_now("text", OperationTiming("recording"))
     assert [call.args[0] for call in waits.call_args_list] == expected
 
 
@@ -370,13 +387,13 @@ def test_paste_diagnostics_log_before_paste_and_before_restore(harness, monkeypa
     output, clipboard = harness
     output.config.update(fast_paste=True, paste_diagnostics=enabled)
     monkeypatch.setattr(clipboard_module, "is_WINDOWS", True)
-    monkeypatch.setattr(clipboard_module.time, "sleep", Mock())
+    monkeypatch.setattr(output, "wait", Mock())
     probe = Mock(return_value="fg_process=notepad++.exe")
     sequence = iter([10, 10, 12])
     monkeypatch.setattr(clipboard_module.paste_diagnostics, "probe", probe)
     monkeypatch.setattr(clipboard_module.paste_diagnostics, "clipboard_sequence", lambda: next(sequence))
     with caplog.at_level(logging.INFO):
-        assert output.insert("text", OperationTiming("recording"))
+        assert output.insert_now("text", OperationTiming("recording"))
         output._restore_timer.fire()
     lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("paste_diag")]
     if not enabled:
@@ -389,13 +406,21 @@ def test_paste_diagnostics_log_before_paste_and_before_restore(harness, monkeypa
 
 def test_paste_and_copy_use_the_configured_expert_timings(harness, monkeypatch):
     output, clipboard = harness
-    output.config.update(fast_paste=False, expert={**expert_defaults(), "paste_prepare_ms": 30, "paste_settle_ms": 40,
-                                                   "clipboard_restore_ms": 700, "copy_settle_ms": 50,
-                                                   "select_all_settle_ms": 60})
+    output.config.update(
+        fast_paste=False,
+        expert={
+            **expert_defaults(),
+            "paste_prepare_ms": 30,
+            "paste_settle_ms": 40,
+            "clipboard_restore_ms": 700,
+            "copy_settle_ms": 50,
+            "select_all_settle_ms": 60,
+        },
+    )
     sleeps = Mock()
-    monkeypatch.setattr(clipboard_module.time, "sleep", sleeps)
+    monkeypatch.setattr(output, "wait", sleeps)
 
-    assert output.insert("text", OperationTiming("recording"))
+    assert output.insert_now("text", OperationTiming("recording"))
     assert [call.args[0] for call in sleeps.call_args_list] == [0.03, 0.04]
     assert output._restore_timer.delay_ms == 700
     output._restore_timer.fire()
@@ -409,7 +434,7 @@ def test_paste_and_copy_use_the_configured_expert_timings(harness, monkeypatch):
             clipboard.setMimeData(selected)
 
     output.on_simulated_key = select_and_copy
-    assert output.get_selected_text(select_all_first=True) == "selected"
+    assert output.selection_now(select_all_first=True) == "selected"
     assert [call.args[0] for call in sleeps.call_args_list] == [0.06, 0.05]
 
 
@@ -419,11 +444,23 @@ def _set_text(clipboard: FakeClipboard, text: str) -> None:
     clipboard.setMimeData(mime_data)
 
 
+def test_intervening_copy_cancels_the_queued_paste(harness, monkeypatch):
+    output, clipboard = harness
+    keys = []
+    output.on_simulated_key = keys.append
+    sequence = iter((11, 12))
+    monkeypatch.setattr(clipboard_module.paste_diagnostics, "clipboard_sequence", lambda: next(sequence))
+    monkeypatch.setattr(output, "wait", lambda seconds: _set_text(clipboard, "private"))
+    assert not output.insert_now("dictation")
+    assert not keys and not output.restore_pending
+    assert clipboard.mimeData().text() == "private"
+
+
 def test_restore_keeps_text_the_user_cut_after_the_paste(harness: tuple[ClipboardHarness, FakeClipboard]) -> None:
     """Regression: the delayed restore replaced text cut right after dictation, its only copy."""
     output, clipboard = harness
     _set_text(clipboard, "original clipboard")
-    output.insert("dictated text")
+    output.insert_now("dictated text")
     _set_text(clipboard, "freshly cut text")
     output._restore_timer.fire()
     assert clipboard.mimeData().text() == "freshly cut text"
@@ -435,9 +472,9 @@ def test_second_insert_takes_the_users_new_clipboard_as_its_baseline(
 ) -> None:
     output, clipboard = harness
     _set_text(clipboard, "original clipboard")
-    output.insert("first dictation")
+    output.insert_now("first dictation")
     _set_text(clipboard, "new user clipboard")
-    output.insert("second dictation")
+    output.insert_now("second dictation")
     output._restore_timer.fire()
     assert clipboard.mimeData().text() == "new user clipboard"
 
@@ -445,7 +482,32 @@ def test_second_insert_takes_the_users_new_clipboard_as_its_baseline(
 def test_back_to_back_inserts_still_restore_the_original(harness: tuple[ClipboardHarness, FakeClipboard]) -> None:
     output, clipboard = harness
     _set_text(clipboard, "original clipboard")
-    output.insert("first dictation")
-    output.insert("second dictation")
+    output.insert_now("first dictation")
+    output.insert_now("second dictation")
     output._restore_timer.fire()
     assert clipboard.mimeData().text() == "original clipboard"
+
+
+def test_paste_queue_yields_to_qt_and_shutdown_cancels_pending_keys(harness, qapp, monkeypatch):
+    from PyQt6.QtCore import QEventLoop, QTimer
+
+    output, _ = harness
+    monkeypatch.setattr(output, "_delay", TextOutput._delay.__get__(output))
+    actions = []
+    output.on_simulated_key = actions.append
+    loop = QEventLoop()
+    output.insert("first", done=actions.append)
+
+    def copied():
+        actions.append("copy")
+        loop.quit()
+
+    output.get_selected_text(actions.append, valid=lambda: False)
+    output.enqueue_copy(copied)
+    QTimer.singleShot(0, lambda: actions.append("tick"))
+    QTimer.singleShot(3000, loop.quit)
+    loop.exec()
+    assert actions == ["tick", "v", True, "copy"]
+    output.insert("cancel", done=actions.append)
+    output.cancel_pending()
+    assert actions == ["tick", "v", True, "copy"]

@@ -1,4 +1,5 @@
 """Real local sockets: pool reuse, httpx trace timing, TLS/proxies, failures and warming."""
+
 from __future__ import annotations
 
 import gzip
@@ -45,6 +46,11 @@ class API(BaseHTTPRequestHandler):
             self.connection.shutdown(socket.SHUT_RDWR)
             self.connection.close()
             self.close_connection = True
+            return
+        if self.path == "/timeout":
+            # The client closes on its read deadline. Never write into that closed socket.
+            self.close_connection = True
+            time.sleep(0.1)
             return
         if self.path == "/slow":
             time.sleep(0.08)
@@ -94,7 +100,7 @@ def server(monkeypatch):
     transport.close_transport()
     monkeypatch.setattr(ThreadingHTTPServer, "request_queue_size", 32)  # macOS: backlog 5 rejects 12 parallel connects
     server = ThreadingHTTPServer(("127.0.0.1", 0), API)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     yield server
     transport.close_transport()
@@ -118,8 +124,9 @@ def test_warmed_connection_reused_across_threads_and_rotating_keys(server, trace
     assert transport.request("HEAD", url(server)).status_code == 401
     for key in ("dummy-key-one", "dummy-key-two"):
         with ThreadPoolExecutor(max_workers=1) as pool:
-            response = pool.submit(transport.request, "POST", url(server), content=b"audio",
-                                   headers={"Authorization": f"Bearer {key}"}).result(3)
+            response = pool.submit(
+                transport.request, "POST", url(server), content=b"audio", headers={"Authorization": f"Bearer {key}"}
+            ).result(3)
             assert response.content == b"OK"
     assert len({entry[1] for entry in API.seen}) == 1
     assert [entry[2] for entry in API.seen] == [None, "Bearer dummy-key-one", "Bearer dummy-key-two"]
@@ -144,12 +151,21 @@ def test_fresh_connection_never_reuses_the_pool_and_reports_phases(server, trace
 
 def test_first_byte_precedes_headers_and_complete_body(server, traces):
     timing = OperationTiming("recording")
-    assert transport.request("POST", url(server, "/slow"), content=b"payload", timing=timing,
-                             stage="transcription").content == b"OK"
+    assert transport.request("POST", url(server, "/slow"), content=b"payload", timing=timing, stage="transcription").content == b"OK"
     metadata, events = traces[0]
     assert metadata["op"] == timing.operation_id
-    phases = ["connect_start", "tcp_start", "tcp_end", "connect_end", "headers_sent", "upload_start",
-              "request_sent", "first_byte", "headers_received", "body_end"]
+    phases = [
+        "connect_start",
+        "tcp_start",
+        "tcp_end",
+        "connect_end",
+        "headers_sent",
+        "upload_start",
+        "request_sent",
+        "first_byte",
+        "headers_received",
+        "body_end",
+    ]
     assert [events[name] for name in phases] == sorted(events[name] for name in phases)
     # httpcore reports the parsed status line + headers: both server pauses precede first_byte.
     assert 100_000_000 < events["first_byte"] - events["request_sent"]
@@ -162,8 +178,9 @@ def test_first_byte_precedes_headers_and_complete_body(server, traces):
 def test_concurrent_calls_keep_credentials_and_operations_isolated(server, traces):
     def send(index):
         timing = OperationTiming()
-        response = transport.request("POST", url(server, "/slow"), content=str(index).encode(), timing=timing,
-                                     headers={"Authorization": f"Bearer key-{index}"})
+        response = transport.request(
+            "POST", url(server, "/slow"), content=str(index).encode(), timing=timing, headers={"Authorization": f"Bearer key-{index}"}
+        )
         assert response.content == b"OK"
         return timing.operation_id
 
@@ -208,7 +225,7 @@ def test_failed_post_is_not_retried_and_has_partial_timing(server, traces):
 
 def test_read_timeout_logs_failure_and_releases_connection(server, traces):
     with pytest.raises(httpx.ReadTimeout):
-        transport.request("POST", url(server, "/slow"), timeout=(1, 0.02))
+        transport.request("POST", url(server, "/timeout"), timeout=(1, 0.02))
     assert traces[0][0]["error"] == "ReadTimeout"
     assert "first_byte" not in traces[0][1]
     assert transport.request("POST", url(server), content=b"audio").content == b"OK"
@@ -282,15 +299,17 @@ def test_proxy_routing_and_connect_not_counted_as_api_first_byte(server, traces,
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(CERT, KEY)
         proxy.socket = context.wrap_socket(proxy.socket, server_side=True)
-    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     if scheme == "https":
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(CERT, KEY)
         server.socket = context.wrap_socket(server.socket, server_side=True)
     try:
         route = f"{proxy_scheme}://127.0.0.1:{proxy.server_port}"
-        assert transport.request("POST", url(server, scheme=scheme), content=b"audio", proxies={scheme: route},
-                                 verify=str(CERT)).content == b"OK"
+        assert (
+            transport.request("POST", url(server, scheme=scheme), content=b"audio", proxies={scheme: route}, verify=str(CERT)).content
+            == b"OK"
+        )
         metadata, events = traces[0]
         assert metadata["route"] == "proxy"
         if scheme == "https":
@@ -309,21 +328,25 @@ def test_proxy_routing_and_connect_not_counted_as_api_first_byte(server, traces,
 
 def test_transport_summary_is_async_and_contains_no_credentials_or_payload(server, caplog):
     with caplog.at_level(logging.INFO):
-        transport.request("POST", url(server) + "?private-query", content=b"private-transcript",
-                          headers={"Authorization": "Bearer private-key"})
+        transport.request(
+            "POST", url(server) + "?private-query", content=b"private-transcript", headers={"Authorization": "Bearer private-key"}
+        )
         assert log_queue.flush()
     line = next(line for line in caplog.messages if line.startswith("http_transport"))
     assert "ttfb_ms=" in line and "after_upload_wait_ms=" in line and "upload_ms=" in line
     assert "private-" not in line and "Authorization" not in line
 
 
-@pytest.mark.parametrize("endpoint, expected", [
-    ("https://api.groq.com/openai/v1/audio/transcriptions", "https://api.groq.com/openai/v1/models"),
-    ("https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/models"),
-    ("https://user:password@custom.test:443/infer?secret", "https://custom.test:443/"),
-    ("http://[::1]:1234/infer", "http://[::1]:1234/"),
-    ("file:///secret", ""),
-])
+@pytest.mark.parametrize(
+    "endpoint, expected",
+    [
+        ("https://api.groq.com/openai/v1/audio/transcriptions", "https://api.groq.com/openai/v1/models"),
+        ("https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/models"),
+        ("https://user:password@custom.test:443/infer?secret", "https://custom.test:443/"),
+        ("http://[::1]:1234/infer", "http://[::1]:1234/"),
+        ("file:///secret", ""),
+    ],
+)
 def test_warm_targets_strip_secrets_and_avoid_inference(endpoint, expected):
     assert warm_url(endpoint) == expected
 
@@ -386,8 +409,12 @@ def test_explicit_proxy_route_and_env_bypass(monkeypatch):
 
 def test_endpoints_on_this_computer_never_use_a_proxy(monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "http://env-proxy:3128")
-    for url in ("http://localhost:8000/v1/audio/transcriptions", "http://127.0.0.1:9000/x", "https://[::1]/x",
-                "http://whisper.localhost/x"):
+    for url in (
+        "http://localhost:8000/v1/audio/transcriptions",
+        "http://127.0.0.1:9000/x",
+        "https://[::1]/x",
+        "http://whisper.localhost/x",
+    ):
         assert transport._select_proxy(url, {"http": "http://proxy:1", "https": "http://proxy:1"}) is None
         assert transport._select_proxy(url, None) is None
     assert transport._select_proxy("http://192.168.1.5/x", {"http": "http://proxy:1"}) == "http://proxy:1"
@@ -475,7 +502,7 @@ def test_tls_failure_cause_names_the_verification_reason(server, traces):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(CERT, KEY)
     https.socket = context.wrap_socket(https.socket, server_side=True)
-    thread = threading.Thread(target=https.serve_forever, daemon=True)
+    thread = threading.Thread(target=https.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     try:
         with pytest.raises(httpx.ConnectError):

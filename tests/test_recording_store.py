@@ -1,4 +1,5 @@
 """Tests for app/audio/store.py (RecordingStore)."""
+
 from __future__ import annotations
 
 import os
@@ -25,7 +26,6 @@ def create_recording(store: RecordingStore, when: datetime, mtime: float) -> str
 
 
 class TestRecordingStore:
-
     def test_owns_recognizes_own_recordings_without_listing(self, store: RecordingStore, tmp_path: Path):
         assert store.owns(store.new_path(datetime(2026, 1, 2, 3, 4, 5)))
         assert not store.owns(str(tmp_path / "whispertyper_recording_x.mp3"))
@@ -78,3 +78,22 @@ class TestRecordingStore:
         store.cleanup_all()
         assert store.list() == []
         assert store.exists() is False
+
+
+def test_same_second_takes_and_active_readers_survive_retention(store):
+    now = time.time()
+    when = datetime.now()
+    first = create_recording(store, when, now - 30)
+    second = create_recording(store, when, now)
+    assert first != second
+    partial = Path(first + ".part")
+    partial.touch()
+    os.utime(partial, (now - 30, now - 30))
+    store.retain(first)
+    store.retain(first)
+    store.release(first)
+    store.prune(0)
+    assert store.list() == [second, first] and partial.exists()
+    store.release(first)
+    store.prune(0)
+    assert store.list() == [second] and not partial.exists()

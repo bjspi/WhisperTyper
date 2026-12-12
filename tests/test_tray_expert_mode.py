@@ -1,4 +1,5 @@
 """Tray menu and expert mode: the expert tools leave the menu while it is off."""
+
 from __future__ import annotations
 
 import json
@@ -20,11 +21,6 @@ from app.ui import theme  # noqa: E402
 pytestmark = pytest.mark.usefixtures("delete_windows_after_test")
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-
-
 def _make_tray(tmp_path, monkeypatch, *, expert_mode, **config):
     """A built tray for the given expert mode; the updater never asks GitHub."""
     path = tmp_path / "config.json"
@@ -33,15 +29,21 @@ def _make_tray(tmp_path, monkeypatch, *, expert_mode, **config):
     monkeypatch.setattr(tray_module, "GitUpdater", lambda _parent: MagicMock(root=None))
     settings = Mock(theme_palette=lambda: theme.palette(False))
     controller = tray_module.TrayController(
-        ctx, QtWidgets.QWidget(), settings, recording=Mock(is_recording=False), pipeline=Mock(),
-        files=Mock(log_file_exists=Mock(return_value=True)), restart=Mock(), quit_app=Mock())
+        ctx,
+        QtWidgets.QWidget(),
+        settings,
+        recording=Mock(is_recording=False),
+        pipeline=Mock(),
+        files=Mock(log_file_exists=Mock(return_value=True)),
+        restart=Mock(),
+        quit_app=Mock(),
+    )
     controller.build()
     return controller
 
 
 def _expert_tools(controller):
-    return (controller.open_config_action, controller.open_log_action, controller.github_action,
-            controller.mark_bad_action)
+    return (controller.open_config_action, controller.open_log_action, controller.github_action, controller.mark_bad_action)
 
 
 def test_expert_mode_off_hides_and_disables_the_expert_tools(qapp, tmp_path, monkeypatch):
@@ -71,11 +73,18 @@ def _provider_entries(controller):
 
 def test_the_provider_submenu_switches_between_the_ready_providers_in_expert_mode(qapp, tmp_path, monkeypatch):
     controller = _make_tray(
-        tmp_path, monkeypatch, expert_mode=True, tray_transcription_providers=True,
+        tmp_path,
+        monkeypatch,
+        expert_mode=True,
+        tray_transcription_providers=True,
         api_endpoint="https://api.groq.com/openai/v1/audio/transcriptions",
-        transcription_custom_url="http://127.0.0.1:9/v1/audio/transcriptions", transcription_key_profile_id="c1",
-        api_key_profiles=[{"id": "g1", "name": "Groq", "provider": "groq", "key": "gsk-test-0000"},
-                          {"id": "c1", "name": "Server", "provider": "custom", "key": "custom-test-key"}])
+        transcription_custom_url="http://127.0.0.1:9/v1/audio/transcriptions",
+        transcription_key_profile_id="c1",
+        api_key_profiles=[
+            {"id": "g1", "name": "Groq", "provider": "groq", "key": "gsk-test-0000"},
+            {"id": "c1", "name": "Server", "provider": "custom", "key": "custom-test-key"},
+        ],
+    )
     entries = _provider_entries(controller)
     assert controller._provider_menu_action.isVisible()
     # The selector's providers; one without a key is greyed out, Local turns its engine on when chosen.

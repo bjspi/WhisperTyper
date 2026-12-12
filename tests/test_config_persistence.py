@@ -1,4 +1,5 @@
 """Saving reports failures, discarded settings edits never reach the disk, custom keys stay explicit."""
+
 from __future__ import annotations
 
 import json
@@ -43,14 +44,10 @@ def test_a_briefly_locked_file_is_retried_and_a_lasting_lock_is_reported(store, 
     assert not os.path.exists(store.config_file + ".tmp")
 
 
-def test_unsaved_settings_edits_are_written_with_their_saved_values(store):
-    pytest.importorskip("PyQt6.QtWidgets")
-    from PyQt6.QtWidgets import QApplication
-
+def test_unsaved_settings_edits_are_written_with_their_saved_values(store, qapp):
     from app.audio.store import RecordingStore
     from app.context import AppContext
 
-    _app = QApplication.instance() or QApplication([])
     ctx = AppContext(store, RecordingStore(os.path.dirname(store.config_file)))
     ctx.config["ui_language"] = "fr"  # an edit in the open settings form, not saved yet
     ctx.set_unsaved_values(lambda: {"ui_language": "en"})
@@ -64,24 +61,37 @@ def test_unsaved_settings_edits_are_written_with_their_saved_values(store):
 
 
 def test_a_custom_endpoint_never_falls_back_to_another_servers_key():
-    config = {"api_endpoint": "http://server-b.local/v1/audio/transcriptions", "api_key_profiles": CUSTOM_PROFILES,
-              "transcription_key_profile_id": ""}
+    config = {
+        "api_endpoint": "http://server-b.local/v1/audio/transcriptions",
+        "api_key_profiles": CUSTOM_PROFILES,
+        "transcription_key_profile_id": "",
+    }
     assert resolve_key_profile(config, "transcription") is None
     assert selected_api_key({**config, "transcription_key_profile_id": "b"}, "transcription") == "key-for-b"
-    assert resolve_key_profile({**config, "transcription_key_profile_id": NO_KEY_PROFILE_ID},
-                               "transcription")["id"] == NO_KEY_PROFILE_ID
+    assert resolve_key_profile({**config, "transcription_key_profile_id": NO_KEY_PROFILE_ID}, "transcription")["id"] == NO_KEY_PROFILE_ID
     # Official providers keep their automatic first key.
-    groq = {"api_endpoint": "https://api.groq.com/openai/v1/audio/transcriptions", "transcription_key_profile_id": "",
-            "api_key_profiles": [{"id": "g", "name": "Groq", "provider": "groq", "key": "gsk-1"}]}
+    groq = {
+        "api_endpoint": "https://api.groq.com/openai/v1/audio/transcriptions",
+        "transcription_key_profile_id": "",
+        "api_key_profiles": [{"id": "g", "name": "Groq", "provider": "groq", "key": "gsk-1"}],
+    }
     assert selected_api_key(groq, "transcription") == "gsk-1"
 
 
 def test_an_upgrade_pins_the_key_a_custom_endpoint_used_automatically(store):
-    Path(store.config_file).write_text(json.dumps({
-        "config_schema_version": 3, "api_key_profiles": CUSTOM_PROFILES,
-        "api_endpoint": "http://server-a.local/v1/audio/transcriptions", "transcription_key_profile_id": "",
-        "rephrasing_api_url": "https://api.openai.com/v1/chat/completions", "rephrasing_key_profile_id": "",
-    }), encoding="utf-8")
+    Path(store.config_file).write_text(
+        json.dumps(
+            {
+                "config_schema_version": 3,
+                "api_key_profiles": CUSTOM_PROFILES,
+                "api_endpoint": "http://server-a.local/v1/audio/transcriptions",
+                "transcription_key_profile_id": "",
+                "rephrasing_api_url": "https://api.openai.com/v1/chat/completions",
+                "rephrasing_key_profile_id": "",
+            }
+        ),
+        encoding="utf-8",
+    )
     config, changed = store.load()
     assert changed and config["transcription_key_profile_id"] == "a"  # the key it used before, now explicit
     assert config["rephrasing_key_profile_id"] == ""  # official provider: stays automatic

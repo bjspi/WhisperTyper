@@ -1,4 +1,5 @@
 """Start with Windows: the Run key value (faked by conftest's ``run_key``) and the tray switch."""
+
 from __future__ import annotations
 
 import json
@@ -40,14 +41,8 @@ def test_a_run_with_a_throwaway_home_folder_leaves_the_start_at_login_alone(monk
     assert run_key == {"WhisperTyper": "elsewhere.exe"}
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-
-
 @pytest.fixture
-def tray(qapp, tmp_path, monkeypatch):
+def tray(qapp, tmp_path, monkeypatch, delete_windows_after_test):
     """A built tray menu that offers the switch on every platform."""
     from PyQt6 import QtWidgets
 
@@ -68,8 +63,15 @@ def tray(qapp, tmp_path, monkeypatch):
     ctx.notifier = Mock()
     settings = Mock(theme_palette=lambda: theme.palette(False))
     controller = tray_module.TrayController(
-        ctx, QtWidgets.QWidget(), settings, recording=Mock(is_recording=False), pipeline=Mock(),
-        files=Mock(log_file_exists=Mock(return_value=True)), restart=Mock(), quit_app=Mock())
+        ctx,
+        QtWidgets.QWidget(),
+        settings,
+        recording=Mock(is_recording=False),
+        pipeline=Mock(),
+        files=Mock(log_file_exists=Mock(return_value=True)),
+        restart=Mock(),
+        quit_app=Mock(),
+    )
     controller.build()
     yield controller
     controller.hide()
@@ -82,7 +84,6 @@ def _press_w(controller):
     QTest.keyClick(controller.tray_menu, Qt.Key.Key_W)
 
 
-@pytest.mark.usefixtures("delete_windows_after_test")
 def test_w_in_the_tray_menu_switches_the_start_at_login(tray, run_key):
     assert tray.autostart_action.text() == "Start with Windows"
     assert tray.autostart_action.icon().isNull()
@@ -94,14 +95,12 @@ def test_w_in_the_tray_menu_switches_the_start_at_login(tray, run_key):
     assert tray.autostart_action.icon().isNull()
 
 
-@pytest.mark.usefixtures("delete_windows_after_test")
 def test_the_switch_shows_the_registry_state_when_the_menu_opens(tray, run_key):
     run_key["WhisperTyper"] = "added elsewhere"
     tray.tray_menu.aboutToShow.emit()
     assert not tray.autostart_action.icon().isNull()
 
 
-@pytest.mark.usefixtures("delete_windows_after_test")
 def test_a_failed_switch_is_reported(tray, monkeypatch):
     def refuse(_command_line):
         raise OSError("access denied")
@@ -133,22 +132,13 @@ def test_an_existing_installation_keeps_its_choice(integration, run_key):
     assert run_key == {}
 
 
-@pytest.mark.usefixtures("delete_windows_after_test")
-def test_the_settings_switch_shares_the_registry_with_the_tray(qapp, tmp_path, monkeypatch, run_key):
-    from app.audio.store import RecordingStore
-    from app.context import AppContext
+def test_the_settings_switch_shares_the_registry_with_the_tray(settings_window, tmp_path, monkeypatch, run_key):
     from app.controllers import system_integration
-    from app.core.config_store import ConfigStore
-    from app.core.hotkeys import normalize_hotkey_string
-    from app.ui.settings.window import SettingsWindow
 
     monkeypatch.setattr(autostart, "supported", lambda: True)
     monkeypatch.setattr(system_integration, "tray_command", lambda: COMMAND)
+    window = settings_window()
     path = tmp_path / "config.json"
-    path.write_text(json.dumps({"ui_language": "en"}), encoding="utf-8")
-    ctx = AppContext(ConfigStore(str(path), normalize_hotkey_string), RecordingStore(str(tmp_path)))
-    window = SettingsWindow(ctx, recording=Mock(selectable_input_devices=Mock(return_value=[])), hotkeys=Mock(),
-                            files=Mock(log_file_exists=Mock(return_value=False)), quit_app=Mock())
     switch = window.start_at_login_checkbox
     assert not switch.isChecked()
     switch.setChecked(True)

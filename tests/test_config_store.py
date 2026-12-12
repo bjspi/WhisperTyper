@@ -1,4 +1,5 @@
 """Tests for config loading, saving and migrations in app/core/config_store.py."""
+
 from __future__ import annotations
 
 import json
@@ -58,16 +59,20 @@ class TestLoad:
 
     def test_an_unedited_earlier_default_prompt_becomes_the_current_default(self, store: ConfigStore):
         from app.core.prompts import DEFAULT_TRANSCRIPTION_PROMPTS, PREVIOUS_TRANSCRIPTION_PROMPTS
+
         write_config(store, {"prompt": PREVIOUS_TRANSCRIPTION_PROMPTS["de"]})
         assert store.load()[0]["prompt"] == DEFAULT_TRANSCRIPTION_PROMPTS["de"].strip()
         write_config(store, {"prompt": "Mein eigener Prompt."})
         assert store.load()[0]["prompt"] == "Mein eigener Prompt."
 
-    @pytest.mark.parametrize("content", [
-        b"{not valid json",
-        '{"prompt": "führt"}'.encode("cp1252"),  # not UTF-8
-        b'["a", "list"]',
-    ])
+    @pytest.mark.parametrize(
+        "content",
+        [
+            b"{not valid json",
+            '{"prompt": "führt"}'.encode("cp1252"),  # not UTF-8
+            b'["a", "list"]',
+        ],
+    )
     def test_unusable_file_yields_defaults_and_is_kept_aside(self, store: ConfigStore, content: bytes):
         with open(store.config_file, "wb") as f:
             f.write(content)
@@ -80,10 +85,18 @@ class TestLoad:
         with open(os.path.join(os.path.dirname(store.config_file), kept[0]), "rb") as f:
             assert f.read() == content
 
-    @pytest.mark.parametrize("key,value", [
-        ("hotkey", None), ("post_rephrase_hotkey", 9), ("window_height", "abc"), ("window_width", None),
-        ("prompt", ["x"]), ("post_rephrasing_entries", 3), ("config_schema_version", "3"),
-    ])
+    @pytest.mark.parametrize(
+        "key,value",
+        [
+            ("hotkey", None),
+            ("post_rephrase_hotkey", 9),
+            ("window_height", "abc"),
+            ("window_width", None),
+            ("prompt", ["x"]),
+            ("post_rephrasing_entries", 3),
+            ("config_schema_version", "3"),
+        ],
+    )
     def test_wrong_typed_value_counts_as_missing(self, store: ConfigStore, key: str, value):
         write_config(store, {key: value, "api_key": "sk-keep"})
         config, changed = store.load()
@@ -116,41 +129,49 @@ class TestMigrations:
         assert changed is True
         assert config["post_rephrase_hotkey"] == DEFAULT_CONFIG["post_rephrase_hotkey"]
 
-    def test_global_generic_rephrasing_keys_are_dropped(self, store: ConfigStore):
-        write_config(store, {"generic_rephrase_enabled": True, "generic_rephrase_prompt": "Polish"})
+    def test_obsolete_settings_are_dropped(self, store: ConfigStore):
+        removed = {"generic_rephrase_enabled": True, "generic_rephrase_prompt": "Polish", "modern_design": False}
+        write_config(store, removed)
         config, changed = store.load()
-        assert changed is True
-        assert "generic_rephrase_enabled" not in config and "generic_rephrase_prompt" not in config
-
-    def test_the_removed_design_switch_is_dropped(self, store: ConfigStore):
-        write_config(store, {"modern_design": False})
-        config, changed = store.load()
-        assert changed is True and "modern_design" not in config
+        assert changed and removed.keys().isdisjoint(config)
 
     def test_liveprompt_settings_become_the_first_prompt_entry(self, store: ConfigStore):
-        write_config(store, {
-            "ui_language": "en",
-            "liveprompt_enabled": False, "liveprompt_trigger_words": "befehl, ki",
-            "liveprompt_trigger_word_scan_depth": 7, "liveprompt_strip_trigger": True,
-            "liveprompt_system_prompt": "My own instruction prompt", "rephrase_use_selection_context": True,
-            "post_rephrasing_entries": [{"caption": "Polish", "text": "Polish it"}],
-        })
+        write_config(
+            store,
+            {
+                "ui_language": "en",
+                "liveprompt_enabled": False,
+                "liveprompt_trigger_words": "befehl, ki",
+                "liveprompt_trigger_word_scan_depth": 7,
+                "liveprompt_strip_trigger": True,
+                "liveprompt_system_prompt": "My own instruction prompt",
+                "rephrase_use_selection_context": True,
+                "post_rephrasing_entries": [{"caption": "Polish", "text": "Polish it"}],
+            },
+        )
         config, changed = store.load()
         assert changed is True
         instruction, template = config["post_rephrasing_entries"]
         assert instruction == {
-            "kind": "instruction", "caption": "\u2728 Instruction", "text": "My own instruction prompt",
+            "kind": "instruction",
+            "caption": "\u2728 Instruction",
+            "text": "My own instruction prompt",
             # A switched-off LivePrompt keeps the entry usable by click; only the trigger word is off.
-            "show_during_recording": False, "auto_apply": False, "enabled": True, "trigger_enabled": False,
-            "trigger_words": "befehl, ki", "scan_depth": 7, "strip_trigger": True, "use_selection_context": True,
+            "show_during_recording": False,
+            "auto_apply": False,
+            "enabled": True,
+            "trigger_enabled": False,
+            "trigger_words": "befehl, ki",
+            "scan_depth": 7,
+            "strip_trigger": True,
+            "use_selection_context": True,
         }
         assert template["caption"] == "Polish"
         assert not any(key.startswith("liveprompt_") or key == "rephrase_use_selection_context" for key in config)
 
     def test_instruction_migration_runs_once(self, store: ConfigStore):
         config, _ = store.load()
-        config["post_rephrasing_entries"].append({"caption": "Mail", "text": "Write a mail",
-                                                  "show_during_recording": False})
+        config["post_rephrasing_entries"].append({"caption": "Mail", "text": "Write a mail", "show_during_recording": False})
         store.save(config)
         reloaded, changed = store.load()
         assert changed is False
@@ -167,7 +188,6 @@ class TestMigrations:
         write_config(store, {"input_language": "German"})
         config, _ = store.load()
         assert config["input_language"] == "de"
-
 
     def test_mojibake_in_text_fields_is_repaired(self, store: ConfigStore):
         write_config(store, {"prompt": "Ãœbersetze fÃ¼r mich"})
@@ -187,11 +207,14 @@ class TestMigrations:
         assert config["post_rephrasing_entries"][0]["show_during_recording"] is False
 
     def test_invalid_recording_palette_flag_is_safely_disabled(self, store: ConfigStore):
-        write_config(store, {
-            "post_rephrasing_entries": [
-                {"caption": "Polish", "text": "Improve it", "show_during_recording": "yes"},
-            ],
-        })
+        write_config(
+            store,
+            {
+                "post_rephrasing_entries": [
+                    {"caption": "Polish", "text": "Improve it", "show_during_recording": "yes"},
+                ],
+            },
+        )
         config, changed = store.load()
         assert changed is True
         assert config["post_rephrasing_entries"][0]["show_during_recording"] is False
@@ -252,8 +275,33 @@ class TestSaveRoundtrip:
     def test_utf8_roundtrip(self, store: ConfigStore):
         config, _ = store.load()
         config["prompt"] = "Bitte übersetze — dies ist ein Test 🚀"
+        caption = "👨‍💻 Code 🇩🇪 Übersetzen"
+        config["post_rephrasing_entries"][1].update(caption=caption, text="Rewrite 👍🏽")
         store.save(config)
+        assert caption in Path(store.config_file).read_text(encoding="utf-8")
         reloaded, changed = store.load()
+        entry = reloaded["post_rephrasing_entries"][1]
+        assert (entry["caption"], entry["text"]) == (caption, "Rewrite 👍🏽")
         assert reloaded["prompt"] == "Bitte übersetze — dies ist ein Test 🚀"
         assert changed is False  # a fully migrated config must load unchanged
 
+
+def test_invalid_upload_settings_and_fresh_defaults(store):
+    write_config(
+        store,
+        {
+            "gain_db": float("nan"),
+            "rephrasing_temperature": 1.5,
+            "max_upload_mb": "24",
+            "min_audio_bitrate_kbps": float("inf"),
+            "input_language": [],
+            "future_key": 11,
+        },
+    )
+    first, _ = store.load()
+    other, _ = store.load()
+    for key in ("gain_db", "rephrasing_temperature", "max_upload_mb", "min_audio_bitrate_kbps", "input_language"):
+        assert first[key] == DEFAULT_CONFIG[key]
+    assert first["future_key"] == 11
+    for key in ("transcription_prompts", "recording_palette_languages"):
+        assert first[key] is not other[key]

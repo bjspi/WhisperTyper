@@ -269,8 +269,11 @@ negative is less sure. The transcribed text and the latency stay the same.
 
 - `transcription_diagnostics op=… source=verbose_json|logprobs … avg_logprob=…` sums up
   every transcription (no transcript text);
-- with debug logging, one line per segment follows, and the word list when log redaction
-  is off;
+- transcription and rephrasing failures log the operation, stage, status when available
+  and exception class. Provider messages stay in bounded user-facing errors. Prompt bodies
+  and segment or word text are excluded from these service logs even at debug level.
+  An explicitly saved bad recording can still include the audio, prompts, transcript and
+  word details. Its endpoint omits user information, query and fragment.
 - "Mark last recording as bad" stores the full details in the JSON sidecar.
 
 **Quality fallback** (Transcription tab, below the prompt) adds a second transcription with
@@ -433,6 +436,19 @@ Because Qt aborts the process after an uncaught exception in a slot (skipping
 records leading up to a crash reach the log file. Only a hard native crash
 (e.g. a segfault in a driver) can still lose the last queued records. A failing
 sink never stops the other sinks or the transcription pipeline.
+
+## Reading asynchronous timings
+
+The recording worker prepares the WAV after stop. A change to the transcription target,
+proxy or usable credentials during preparation finishes the operation with
+`settings_changed` and keeps the WAV for manual retranscription without uploading it.
+The GUI thread can process events while a file probe runs and between the configured
+clipboard delays. The selection
+span measures scheduling. The commit milestone ends when the key dispatch succeeds.
+The output span includes queueing and settling. A busy clipboard ends the operation
+with `output_failed`. Each CLI file gets its own completion summary, including
+`no_speech` and transport failures. Uploads above 100 MiB stream directly to avoid
+buffering an oversized custom upload in memory for hedging.
 
 ## Other diagnostics in the log
 

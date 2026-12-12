@@ -1,16 +1,13 @@
 """Prompt editing: stable edit targets across reordering, limits, removal, automatic prompt, instruction entry."""
-from __future__ import annotations
 
-import os
+from __future__ import annotations
 
 import pytest
 
 pytest.importorskip("PyQt6.QtWidgets")
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtGui import QPalette  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
-    QApplication,
     QCheckBox,
     QLabel,
     QLineEdit,
@@ -23,8 +20,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
 
 from app.ui.transformations_tab import InstructionControls, TransformationsEditor  # noqa: E402
 
-INSTRUCTION = {"kind": "instruction", "caption": "Go", "text": "Carry it out", "enabled": True,
-               "trigger_words": "prompt", "scan_depth": 5}
+INSTRUCTION = {"kind": "instruction", "caption": "Go", "text": "Carry it out", "enabled": True, "trigger_words": "prompt", "scan_depth": 5}
 
 
 class _Translator:
@@ -33,34 +29,59 @@ class _Translator:
 
 
 @pytest.fixture
-def editor():
-    app = QApplication.instance() or QApplication([])
+def editor(qapp):
     splitter = QSplitter()
     placeholder = QWidget()
     splitter.addWidget(placeholder)
     splitter.addWidget(QWidget())
     scan_depth = QSpinBox()
     scan_depth.setRange(1, 99)
-    controls = InstructionControls(active=QCheckBox(), options=QWidget(), trigger_enabled=QCheckBox(),
-                                   trigger_words=QLineEdit(), scan_depth=scan_depth, strip_trigger=QCheckBox(),
-                                   selection_context=QCheckBox())
-    widgets = dict(caption_edit=QLineEdit(), text_label=QLabel(), text_edit=QTextEdit(), show_during_recording=QCheckBox(),
-                   auto_apply=QCheckBox(), add_button=QPushButton(), remove_button=QPushButton())
-    entries = [INSTRUCTION, {"caption": "First", "text": "one", "show_during_recording": True},
-               {"caption": "Second", "text": "two"}, "not a template"]
-    instance = TransformationsEditor(entries, _Translator(), splitter=splitter, list_placeholder=placeholder,
-                                     instruction=controls, **widgets)
+    controls = InstructionControls(
+        active=QCheckBox(),
+        options=QWidget(),
+        trigger_enabled=QCheckBox(),
+        trigger_words=QLineEdit(),
+        scan_depth=scan_depth,
+        strip_trigger=QCheckBox(),
+        selection_context=QCheckBox(),
+    )
+    widgets = dict(
+        caption_edit=QLineEdit(),
+        text_label=QLabel(),
+        text_edit=QTextEdit(),
+        show_during_recording=QCheckBox(),
+        auto_apply=QCheckBox(),
+        add_button=QPushButton(),
+        remove_button=QPushButton(),
+    )
+    entries = [
+        INSTRUCTION,
+        {"caption": "First", "text": "one", "show_during_recording": True},
+        {"caption": "Second", "text": "two"},
+        "not a template",
+    ]
+    instance = TransformationsEditor(
+        entries, _Translator(), splitter=splitter, list_placeholder=placeholder, instruction=controls, **widgets
+    )
     yield instance, {**widgets, "instruction": controls}
     splitter.deleteLater()
-    app.processEvents()
+    qapp.processEvents()
 
 
 def test_loads_valid_templates_and_selects_the_first(editor):
     instance, widgets = editor
     assert [(entry["kind"], entry["caption"]) for entry in instance.entries()] == [
-        ("instruction", "Go"), ("prompt", "First"), ("prompt", "Second")]
-    assert instance.entries()[1] == {"kind": "prompt", "caption": "First", "text": "one",
-                                     "show_during_recording": True, "auto_apply": False}
+        ("instruction", "Go"),
+        ("prompt", "First"),
+        ("prompt", "Second"),
+    ]
+    assert instance.entries()[1] == {
+        "kind": "prompt",
+        "caption": "First",
+        "text": "one",
+        "show_during_recording": True,
+        "auto_apply": False,
+    }
     assert widgets["caption_edit"].text() == "Go"
     # The instruction shows its switch and LivePrompting block instead of "apply automatically".
     assert not widgets["instruction"].options.isHidden() and not widgets["instruction"].active.isHidden()
@@ -106,8 +127,7 @@ def test_automatic_prompt_is_exclusive_and_always_shown(editor):
     assert widgets["show_during_recording"].isEnabled() and not widgets["auto_apply"].isChecked()
     widgets["auto_apply"].setChecked(True)
     assert widgets["show_during_recording"].isChecked()
-    assert [(entry["auto_apply"], entry["show_during_recording"]) for entry in instance.entries()[1:]] == [
-        (False, True), (True, True)]
+    assert [(entry["auto_apply"], entry["show_during_recording"]) for entry in instance.entries()[1:]] == [(False, True), (True, True)]
     widgets["auto_apply"].setChecked(False)
     assert widgets["show_during_recording"].isEnabled()
     assert not any(entry["auto_apply"] for entry in instance.entries())
@@ -140,8 +160,13 @@ def test_instruction_settings_are_stored_and_inactive_entry_is_greyed(editor):
     controls.active.setChecked(False)
     assert not widgets["text_edit"].isEnabled()  # a switched-off instruction greys the whole form
     instruction = instance.entries()[0]
-    assert (instruction["enabled"], instruction["trigger_enabled"], instruction["trigger_words"],
-            instruction["scan_depth"], instruction["strip_trigger"], instruction["use_selection_context"]) == (
-        False, False, "befehl, ki", 8, True, True)
+    assert (
+        instruction["enabled"],
+        instruction["trigger_enabled"],
+        instruction["trigger_words"],
+        instruction["scan_depth"],
+        instruction["strip_trigger"],
+        instruction["use_selection_context"],
+    ) == (False, False, "befehl, ki", 8, True, True)
     disabled = instance.list.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text)
     assert instance.list.item(0).foreground().color() == disabled

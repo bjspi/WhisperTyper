@@ -1,131 +1,191 @@
 """Result routing of the transcription pipeline: batch files are collected, everything else is delivered."""
+
 from __future__ import annotations
 
-import copy
-import os
+from copy import deepcopy
 from unittest.mock import Mock
 
 import pytest
 
 pytest.importorskip("PyQt6.QtWidgets")
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-from PyQt6.QtCore import QObject, pyqtSignal  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
-
 import app.controllers.transcription as pipeline_module  # noqa: E402
 import app.services.transcription_requests as transcription_requests  # noqa: E402
-from app.audio.store import RecordingStore  # noqa: E402
-from app.context import AppContext  # noqa: E402
 from app.controllers.transcription import TranscriptionPipeline  # noqa: E402
-from app.core.constants import DEFAULT_CONFIG  # noqa: E402
-
-QAPP = QApplication.instance() or QApplication([])
 
 
-class MemoryConfigStore:
-    """ConfigStore stand-in: the test's config, never written to disk."""
-
-    def __init__(self, config):
-        """Serve ``config`` as the loaded configuration."""
-        self.config = config
-
-    def load(self):
-        return self.config, False
-
-    def save(self, _config):
-        return True
-
-
-class FakeWorker(QObject):
-    """A transcription worker whose signals the test fires itself."""
-
-    finished = pyqtSignal(str)
-    error = pyqtSignal(str, str)
-    transcribing = pyqtSignal()
-    compressing = pyqtSignal(str)
-    engine_loading = pyqtSignal()
-    splitting = pyqtSignal(str, int)
-    transcribing_part = pyqtSignal(int, int)
-    diagnostics = pyqtSignal(object)
-
-    def __init__(self, request, timing=None, tr=None):
-        """Keep the request and timing like the real worker; ``tr`` is unused."""
-        super().__init__()
-        self.request = request
-        self.timing = timing
-
-
-def make_pipeline(tmp_path):
-    config = copy.deepcopy(DEFAULT_CONFIG)
-    config.update(replacements_enabled=False, post_rephrasing_entries=[], use_local_px_proxy=False, proxy_url="")
-    ctx = AppContext(MemoryConfigStore(config), RecordingStore(str(tmp_path)))
-    ctx.notifier = Mock()
+@pytest.fixture
+def pipeline(app_context, monkeypatch):
+    """Use real worker signals without launching a thread or touching the clipboard."""
+    app_context.config.update(replacements_enabled=False, post_rephrasing_entries=[])
+    app_context.config.update(api_endpoint="https://test.invalid/api", transcription_key_profile_id="none")
+    monkeypatch.setattr(transcription_requests, "resolve_ffmpeg", lambda _setting: None)
     output = Mock()
-    output.insert.return_value = True
-    return TranscriptionPipeline(ctx, output, Mock(), Mock()), output
+    output.enqueue_copy.side_effect = lambda action, *_: action()
+    return TranscriptionPipeline(app_context, output, Mock(), Mock())
 
 
-def test_a_dictation_finishing_during_a_batch_is_delivered_not_collected(tmp_path, monkeypatch):
-    pipeline, output = make_pipeline(tmp_path)
+def test_dictation_is_inserted_while_batch_skips_failed_and_empty_files(pipeline, monkeypatch):
     copied = []
     monkeypatch.setattr(pipeline_module.copykitten, "copy", copied.append)
-    starts = []
-    monkeypatch.setattr(pipeline, "start", lambda path, output_mode="insert", batch=None, **_kw:
-                        starts.append((path, output_mode, batch)))
-
-    pipeline.start_batch(["one.wav", "two.wav"])
-    assert starts == [("one.wav", "clipboard", 1)]
-
-    # A hotkey dictation ends while the batch runs: typed as usual, the batch is untouched.
-    pipeline.on_transcription_finished("Dictated text.", "insert")
-    assert output.insert.call_args.args[0] == "Dictated text."
-    pipeline.on_transcription_finished("", "insert")  # No speech: no batch file is skipped either.
-    assert pipeline._batch_results == [] and len(starts) == 1 and copied == []
-
-    pipeline.on_transcription_finished("First file.", "clipboard", batch=1)
-    assert starts[-1] == ("two.wav", "clipboard", 1) and copied == []
-    pipeline.on_transcription_error("boom", "two.wav", "clipboard", batch=1)
-    assert copied == ["First file."] and not pipeline._batch_active
-    assert pipeline.last_transcription == "First file."
-
-    # A straggler of the finished batch is delivered on its own; the next batch has a new number.
-    pipeline.on_transcription_finished("Late.", "clipboard", batch=1)
-    assert copied[-1] == "Late."
-    pipeline.start_batch(["three.wav"])
-    assert starts[-1] == ("three.wav", "clipboard", 2)
-
-
-def test_start_binds_the_batch_into_the_result_handlers(tmp_path, monkeypatch):
-    pipeline, _output = make_pipeline(tmp_path)
-    monkeypatch.setattr(pipeline_module, "TranscriptionWorker", FakeWorker)
-    monkeypatch.setattr(transcription_requests, "resolve_ffmpeg", lambda _setting: None)
-    received = []
-    monkeypatch.setattr(pipeline, "on_transcription_finished", lambda text, *args: received.append((text, args[5])))
-    monkeypatch.setattr(pipeline, "on_transcription_error",
-                        lambda message, path, *args: received.append((message, args[5])))
-
-    pipeline.start("one.wav", output_mode="clipboard", batch=3)
+    dialog = Mock()
+    monkeypatch.setattr(pipeline_module.message_dialog, "show_dialog", dialog)
+    pipeline.start_batch(["one.wav", "empty.wav", "failed.wav", "last.wav"])
     pipeline.start("dictation.wav")
-    batch_worker, dictation_worker = [call.args[0] for call in pipeline._workers.start.call_args_list]
-    batch_worker.finished.emit("batch text")
-    dictation_worker.finished.emit("dictated")
-    batch_worker.error.emit("boom", "one.wav")
-    assert received == [("batch text", 3), ("dictated", None), ("boom", 3)]
+    workers = pipeline.workers.start
+    first, dictation = [call.args[0] for call in workers.call_args_list]
+
+    dictation.finished.emit("Dictated text.")
+    assert pipeline._output.insert.call_args.args[0] == "Dictated text."
+    assert workers.call_count == 2 and copied == []
+
+    pipeline.start("silent.wav")
+    workers.call_args.args[0].finished.emit("")
+    pipeline._output.insert.assert_called_once()
+    first.finished.emit("First file.")
+    workers.call_args.args[0].finished.emit("")
+    workers.call_args.args[0].error.emit("boom", "failed.wav")
+    assert [call.args[0].audio_path for call in workers.call_args_list] == [
+        "one.wav",
+        "dictation.wav",
+        "silent.wav",
+        "empty.wav",
+        "failed.wav",
+        "last.wav",
+    ]
+    assert copied == []
+    workers.call_args.args[0].finished.emit("Last file.")
+    assert copied == ["First file.\n\nLast file."]
+    assert pipeline.last_transcription == copied[0]
+    dialog.assert_not_called()
 
 
 @pytest.mark.parametrize("language", ["de", ""])
-def test_retry_uses_the_requests_language_after_the_setting_changes(tmp_path, monkeypatch, language):
-    pipeline, _output = make_pipeline(tmp_path)
-    monkeypatch.setattr(pipeline_module, "TranscriptionWorker", FakeWorker)
-    monkeypatch.setattr(transcription_requests, "resolve_ffmpeg", lambda _setting: None)
+def test_retry_uses_the_requests_language_after_the_setting_changes(pipeline, monkeypatch, language):
     monkeypatch.setattr(pipeline_module.message_dialog, "show_dialog", lambda *_args: pipeline._ctx.tr("retry_button"))
 
     pipeline._config["input_language"] = language
     pipeline.start("dictation.wav")
-    original = pipeline._workers.start.call_args.args[0]
+    original = pipeline.workers.start.call_args.args[0]
     pipeline._config["input_language"] = "fr"
     original.error.emit("boom", "dictation.wav")
-    retry = pipeline._workers.start.call_args.args[0]
+    retry = pipeline.workers.start.call_args.args[0]
     assert retry is not original
     assert retry.request.language == original.request.language == language
+
+
+def test_single_file_goes_to_the_clipboard_without_typing(pipeline, monkeypatch):
+    copied = Mock()
+    monkeypatch.setattr(pipeline_module.copykitten, "copy", copied)
+    pipeline.start("file.wav", output_mode="clipboard")
+    pipeline.workers.start.call_args.args[0].finished.emit("File text.")
+    copied.assert_called_once_with("File text.")
+    pipeline._output.insert.assert_not_called()
+
+
+def test_reverse_completion_and_changed_authorization_isolate_context(pipeline, monkeypatch):
+    pipeline._config.update(
+        rephrasing_api_url="https://chat.example/v1",
+        rephrasing_key_profile_id="none",
+        rephrasing_model="chat",
+        post_rephrasing_entries=[{"kind": "instruction", "text": "do", "use_selection_context": True}],
+    )
+    monkeypatch.setattr(pipeline_module.message_dialog, "show_dialog", lambda *_: pipeline._ctx.tr("retry_button"))
+    workers = pipeline.workers.start
+    for selection in ("A", "B", ""):
+        pipeline.start("test.wav", transformation_prompt="do", instruction_selected=True, selection_context=selection)
+    first, second, file = [call.args[0] for call in workers.call_args_list]
+    first.error.emit("failed", "test.wav")
+    retry = workers.call_args.args[0]
+    for worker, expected in [(file, ""), (second, "B"), (retry, "A")]:
+        worker.finished.emit("order")
+        assert workers.call_args.args[0].context == expected
+    pipeline.start("test.wav", transformation_prompt="do", instruction_selected=True, selection_context="private")
+    pipeline._config["post_rephrasing_entries"][0]["use_selection_context"] = False
+    workers.call_args.args[0].finished.emit("withdrawn")
+    assert pipeline._output.insert.call_args.args[0] == "withdrawn"
+    pipeline.start("test.wav", transformation_prompt="do")
+    pipeline._config["rephrasing_api_url"] = "https://other.invalid"
+    workers.call_args.args[0].finished.emit("raw")
+    assert pipeline._output.insert.call_args.args[0] == "raw"
+
+
+@pytest.mark.parametrize("structured", [False, True])
+def test_api_error_is_bounded_and_absent_from_logs(pipeline, tmp_path, monkeypatch, caplog, structured):
+    import httpx
+
+    from app.services.net import MAX_ERROR_DETAIL_CHARS
+
+    path = tmp_path / "test.wav"
+    path.write_bytes(b"test")
+    marker = "sensitive-marker"
+    caplog.set_level("DEBUG")
+    response = httpx.Response(400, json={"error": {"message": marker * 1000}}) if structured else httpx.Response(400, text=marker * 1000)
+    monkeypatch.setattr("app.services.transcription.request", lambda *a, **kw: response)
+    dialog = Mock()
+    monkeypatch.setattr(pipeline_module.message_dialog, "show_dialog", dialog)
+    pipeline.start(str(path))
+    pipeline.workers.start.call_args.args[0].run()
+    assert marker not in caplog.text
+    message = dialog.call_args.args[2]
+    assert marker in message and len(message) < MAX_ERROR_DETAIL_CHARS + 500
+
+
+def test_batches_run_fifo_and_ignore_duplicate_results_and_progress(pipeline, monkeypatch):
+    copied = []
+    monkeypatch.setattr(pipeline_module.copykitten, "copy", copied.append)
+    pipeline.start_batch(["a1", "a2"], language="en")
+    pipeline.start_batch(["b1", "b2"], language="de")
+    workers = pipeline.workers.start
+    for name in ("a1", "a2", "b1", "b2"):
+        worker = workers.call_args.args[0]
+        assert worker.audio_path == name
+        assert worker.request.language == ("en" if name.startswith("a") else "de")
+        worker.finished.emit(name)
+        shown = pipeline._notifier.show.call_count
+        worker.transcribing.emit()
+        worker.finished.emit("late")
+        assert pipeline._notifier.show.call_count == shown
+    assert copied == ["a1\n\na2", "b1\n\nb2"]
+
+
+def test_busy_clipboard_allows_copy_last_retry(pipeline, monkeypatch):
+    copy = Mock(side_effect=[RuntimeError("busy"), None])
+    monkeypatch.setattr(pipeline_module.copykitten, "copy", copy)
+    pipeline.finalize_output("keep", output_mode="clipboard")
+    assert not pipeline._notifier.show.call_args.kwargs.get("check")
+    pipeline.copy_last_transcription()
+    copy.assert_called_with("keep")
+    assert copy.call_count == 2
+
+
+def test_prepared_take_allows_profile_renames_but_rejects_revoked_rotation_keys(pipeline):
+    config = pipeline._config
+    config.update(
+        api_endpoint="https://api.groq.com/openai/v1/audio/transcriptions",
+        transcription_key_profile_id="a",
+        groq_key_rotation=True,
+        api_key_profiles=[{"id": key, "name": key, "provider": "groq", "key": "gsk-test-" + key} for key in ("a", "b")],
+    )
+    snapshot = deepcopy(config)
+    config["api_key_profiles"][1]["name"] = "renamed"
+    pipeline.start("one.wav", snapshot=snapshot)
+    pipeline.workers.start.assert_called_once()
+    config["api_key_profiles"].pop()
+    pipeline.start("two.wav", snapshot=snapshot)
+    pipeline.workers.start.assert_called_once()
+    assert pipeline._notifier.show.call_args.args[0] == pipeline._ctx.tr("transcription_settings_changed_message")
+
+
+def test_late_attempt_cannot_change_newer_diagnostics(pipeline):
+    pipeline._config["api_endpoint"] = "https://user:secret@test.invalid/api?token=hidden#private"
+    path = pipeline._ctx.recordings.new_path()
+    pipeline.start(path)
+    old = pipeline.workers.start.call_args.args[0]
+    pipeline.start(path)
+    new = pipeline.workers.start.call_args.args[0]
+    new.finished.emit("new")
+    old.diagnostics.emit({"stale": True})
+    old.finished.emit("old")
+    details = pipeline.recording_request(path)
+    assert details["api_endpoint"] == "https://test.invalid/api"
+    assert details["transcription"] == "new" and details["diagnostics"] is None

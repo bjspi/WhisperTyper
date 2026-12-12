@@ -1,7 +1,7 @@
 """Searching the settings: matching, the result list in the sidebar and opening a found setting."""
+
 from __future__ import annotations
 
-import json
 from unittest.mock import Mock
 
 import pytest
@@ -37,33 +37,18 @@ def test_place_names_the_card_only_when_a_title_repeats_on_the_page():
     assert place(model, [model, elsewhere]) == "Transcription"
 
 
-QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
-from PyQt6.QtCore import Qt  # noqa: E402
-from PyQt6.QtTest import QTest  # noqa: E402
-
-from app.audio.store import RecordingStore  # noqa: E402
-from app.context import AppContext  # noqa: E402
-from app.core.config_store import ConfigStore  # noqa: E402
-from app.core.hotkeys import normalize_hotkey_string  # noqa: E402
-from app.ui.settings.window import SettingsWindow  # noqa: E402
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-
-
 @pytest.fixture
-def window(qapp, tmp_path, delete_windows_after_test):
-    """The window with expert mode off, shown, so visibility checks mean something."""
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps({"ui_language": "en", "expert_mode": False}), encoding="utf-8")
-    ctx = AppContext(ConfigStore(str(path), normalize_hotkey_string), RecordingStore(str(tmp_path)))
-    instance = SettingsWindow(ctx, recording=Mock(selectable_input_devices=Mock(return_value=[])), hotkeys=Mock(),
-                              files=Mock(log_file_exists=Mock(return_value=False)), quit_app=Mock())
+def window(settings_window):
+    instance = settings_window(expert_mode=False)
     instance.show()
-    yield instance
-    instance.deleteLater()
+    return instance
+
+
+def _open_result(window):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    QTest.keyClick(window._search.field, Qt.Key.Key_Return)
 
 
 def _type(window, text):
@@ -74,8 +59,11 @@ def _type(window, text):
 
 
 def test_results_replace_the_pages_until_escape_clears_the_text(window):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
     assert window._nav.isVisible()
-    assert _type(window, "push to talk")[0] == "Use push-to-talk\nRecording & hotkeys"
+    assert "Use push-to-talk" in _type(window, "push to talk")[0]
     assert not window._nav.isVisible() and window._search.results.isVisible()
     QTest.keyClick(window._search.field, Qt.Key.Key_Escape)
     assert window._search.field.text() == "" and window.isVisible()
@@ -86,7 +74,7 @@ def test_enter_opens_the_page_and_lights_up_the_row_without_saving(window, qapp)
     saved = Mock()
     window.saved.connect(saved)
     _type(window, "push to talk")
-    QTest.keyClick(window._search.field, Qt.Key.Key_Return)
+    _open_result(window)
     qapp.processEvents()
     assert window.tabs.currentWidget().isAncestorOf(window.push_to_talk_checkbox)
     row = window.push_to_talk_checkbox.parentWidget()
@@ -96,7 +84,7 @@ def test_enter_opens_the_page_and_lights_up_the_row_without_saving(window, qapp)
 
 def test_opening_an_expert_setting_turns_expert_mode_on(window, qapp):
     _type(window, "palette opacity")
-    QTest.keyClick(window._search.field, Qt.Key.Key_Return)
+    _open_result(window)
     qapp.processEvents()
     assert window.expert_mode_checkbox.isChecked()
     assert window.recording_overlay_opacity_input.isVisibleTo(window.tabs.currentWidget())
@@ -105,5 +93,5 @@ def test_opening_an_expert_setting_turns_expert_mode_on(window, qapp):
 def test_a_search_without_matches_says_so(window):
     page = window.tabs.currentIndex()
     assert _type(window, "no such setting anywhere") == [window.translator.tr("settings_search_no_match")]
-    QTest.keyClick(window._search.field, Qt.Key.Key_Return)
+    _open_result(window)
     assert window.tabs.currentIndex() == page

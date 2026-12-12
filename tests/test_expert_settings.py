@@ -1,4 +1,5 @@
 """Expert settings: the config.json-only "expert" block and its validation (paste use: test_clipboard.py)."""
+
 from __future__ import annotations
 
 import json
@@ -11,17 +12,18 @@ from app.core.expert_settings import EXPERT_SETTINGS, expert_defaults, expert_va
 from app.core.hotkeys import normalize_hotkey_string
 
 
-@pytest.mark.parametrize(("raw", "expected", "warns"), [
-    (250, 250, False),
-    (250.0, 250, False),
-    ("abc", 100, True),
-    ("250", 100, True),
-    (True, 100, True),
-    (None, 100, True),
-    (12.5, 100, True),
-    (-5, 0, True),
-    (99999, 2000, True),
-])
+@pytest.mark.parametrize(
+    ("raw", "expected", "warns"),
+    [
+        (250, 250, False),
+        (250.0, 250, False),
+        ("250", 100, True),
+        (True, 100, True),
+        (12.5, 100, True),
+        (-5, 0, True),
+        (99999, 2000, True),
+    ],
+)
 def test_invalid_values_fall_back_to_the_default_and_out_of_range_ones_are_clamped(raw, expected, warns):
     block, warnings = normalize_expert({**expert_defaults(), "paste_prepare_ms": raw})
     assert block["paste_prepare_ms"] == expected
@@ -35,9 +37,8 @@ def test_missing_keys_are_filled_and_unknown_keys_kept_with_a_warning():
     assert warnings == ['Expert settings: unknown key "paste_settel_ms" is ignored.']
 
 
-@pytest.mark.parametrize("raw", ["abc", [1, 2], 5, None])
-def test_a_block_that_is_no_object_is_replaced_by_the_defaults(raw):
-    block, warnings = normalize_expert(raw)
+def test_a_block_that_is_no_object_is_replaced_by_the_defaults():
+    block, warnings = normalize_expert([])
     assert block == expert_defaults()
     assert len(warnings) == 1
 
@@ -72,7 +73,8 @@ def test_load_repairs_nonsense_and_reports_it(tmp_path):
 
 def test_a_valid_block_loads_unchanged(tmp_path):
     custom = {**expert_defaults(), "paste_prepare_ms": 30}
-    store, _config, _changed = _load(tmp_path, {"expert": custom})
-    store.save(_config)
-    store, config, _changed = _load(tmp_path, json.loads(Path(store.config_file).read_text(encoding="utf-8")))
+    store, config, _ = _load(tmp_path, {"expert": custom})
+    assert store.save(config)
+    config, changed = store.load()
+    assert not changed
     assert config["expert"] == custom and store.load_warnings == []

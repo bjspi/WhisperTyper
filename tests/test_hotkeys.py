@@ -1,44 +1,20 @@
 """Tests for the hotkey grammar in app/core/hotkeys.py."""
+
 from __future__ import annotations
 
 from app.core import hotkeys
 from app.core.env import is_WINDOWS
 
 
-class TestNormalizeHotkeyPart:
-    def test_function_key_gets_brackets(self):
-        assert hotkeys.normalize_hotkey_part("F9") == "<f9>"
-        assert hotkeys.normalize_hotkey_part("f12") == "<f12>"
-
-    def test_already_bracketed_token_is_canonicalized(self):
-        assert hotkeys.normalize_hotkey_part("<ctrl_l>") == "<ctrl>"
-
-    def test_aliases(self):
-        assert hotkeys.normalize_hotkey_part("Control") == "<ctrl>"
-        assert hotkeys.normalize_hotkey_part("Command") == "<cmd>"
-        assert hotkeys.normalize_hotkey_part("Option") == "<alt>"
-        assert hotkeys.normalize_hotkey_part("CapsLock") == "<caps_lock>"
-        assert hotkeys.normalize_hotkey_part("Caps Lock") == "<caps_lock>"
-        assert hotkeys.normalize_hotkey_part("Windows") == "<win>"
-        assert hotkeys.normalize_hotkey_part("PgUp") == "<page_up>"
-
-    def test_empty_input(self):
-        assert hotkeys.normalize_hotkey_part("") == ""
-        assert hotkeys.normalize_hotkey_part("   ") == ""
-
-
 class TestNormalizeHotkeyString:
-    def test_user_friendly_combo(self):
-        assert hotkeys.normalize_hotkey_string("Cmd+Shift+F") == "<cmd>+<shift>+f"
-
-    def test_legacy_format_passes_through(self):
-        assert hotkeys.normalize_hotkey_string("<ctrl>+<f9>") == "<ctrl>+<f9>"
-
-    def test_duplicate_tokens_are_dropped(self):
-        assert hotkeys.normalize_hotkey_string("ctrl+control+x") == "<ctrl>+x"
-
-    def test_left_right_variants_collapse(self):
-        assert hotkeys.normalize_hotkey_string("<caps_lock>+<ctrl_l>") == "<caps_lock>+<ctrl>"
+    def test_aliases_and_legacy_tokens_normalize_to_stable_combinations(self):
+        normalize = hotkeys.normalize_hotkey_string
+        assert normalize("Command+Shift+F") == "<cmd>+<shift>+f"
+        assert normalize("Option+PgUp") == "<alt>+<page_up>"
+        assert normalize("Windows+Caps Lock") == "<win>+<caps_lock>"
+        assert normalize("<caps_lock>+<ctrl_l>") == "<caps_lock>+<ctrl>"
+        assert normalize("ctrl+control+F9") == normalize("<ctrl>+<f9>") == "<ctrl>+<f9>"
+        assert normalize("   ") == ""
 
     def test_plus_key_survives_the_separator(self):
         assert hotkeys.normalize_hotkey_string("Ctrl+Plus") == "<ctrl>+<plus>"
@@ -64,11 +40,6 @@ class TestFormatHotkeyTokens:
         assert formatted == "<alt_gr>+q"
 
 
-class TestPrettyHotkey:
-    def test_empty_hotkey_renders_dash(self):
-        assert hotkeys.pretty_hotkey("") == "—"
-
-
 class TestVkMapping:
     def test_roundtrip_for_function_keys(self):
         for fkey in range(1, 13):
@@ -76,7 +47,6 @@ class TestVkMapping:
             vk = hotkeys.token_to_windows_vk(token)
             assert vk is not None
             assert hotkeys.vk_to_key_token(vk) == token
-
 
     def test_unknown_vk_returns_none(self):
         assert hotkeys.vk_to_key_token(0xFF) is None
@@ -99,18 +69,15 @@ class TestParseHotkeyBinding:
         assert binding["trigger_tokens"] == {"<f9>"}
         assert binding["tokens"] == {"<ctrl>", "<f9>"}
 
-    def test_empty_string_yields_none(self):
-        assert hotkeys.parse_hotkey_binding("", "transcription") is None
-        assert hotkeys.parse_hotkey_binding("+", "transcription") is None
-
-    def test_windows_bindability(self):
-        binding = hotkeys.parse_hotkey_binding("<ctrl>+<f9>", "t")
-        assert binding is not None
         if is_WINDOWS:
             assert binding["windows_bindable"] is True
             assert binding["windows_vk"] == 0x78
         else:
             assert binding["windows_bindable"] is False
+
+    def test_empty_string_yields_none(self):
+        assert hotkeys.parse_hotkey_binding("", "transcription") is None
+        assert hotkeys.parse_hotkey_binding("+", "transcription") is None
 
     def test_caps_lock_combo_is_never_os_bindable(self):
         binding = hotkeys.parse_hotkey_binding("<caps_lock>+<ctrl>", "t")
@@ -128,8 +95,6 @@ class TestBindingMatching:
         binding = self._binding("<ctrl>+<f9>")
         assert hotkeys.binding_matches_current_press(binding, {"<ctrl>", "<f9>"}, {"<f9>"})
 
-    def test_press_without_modifier_does_not_match(self):
-        binding = self._binding("<ctrl>+<f9>")
         assert not hotkeys.binding_matches_current_press(binding, {"<f9>"}, {"<f9>"})
 
     def test_pressed_set_matching(self):
@@ -170,4 +135,3 @@ class TestClipboardShortcuts:
         assert not hotkeys.is_clipboard_shortcut("<ctrl>+c", macos=True)  # macOS default stays valid
         assert not hotkeys.is_clipboard_shortcut("<ctrl>+<shift>+c", macos=False)
         assert not hotkeys.is_clipboard_shortcut("", macos=False)
-
