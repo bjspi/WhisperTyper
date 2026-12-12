@@ -6,6 +6,7 @@ its constructor (see docs/ARCHITECTURE.md for the layering and threading model).
 entry point and bootstrap (single-instance lock, stderr redirect, venv re-exec, base logging)
 live in ``run.py`` / ``app/bootstrap.py``.
 """
+
 from __future__ import annotations
 
 import logging
@@ -45,7 +46,7 @@ from app.ui.onboarding import run_onboarding
 from app.ui.settings.window import SettingsWindow
 
 # Suppress verbose DEBUG messages from the pyuic module
-logging.getLogger('PyQt6.uic').setLevel(logging.WARNING)
+logging.getLogger("PyQt6.uic").setLevel(logging.WARNING)
 
 
 class WhisperTyperApp(QObject):
@@ -68,35 +69,55 @@ class WhisperTyperApp(QObject):
             run_onboarding(self.ctx, local_supported=LOCAL_ENGINE_SUPPORTED)
         set_ip_family(config.get("network_ip_family", "auto"))
 
+        self._closing = False
         self.workers = WorkerThreads()
-        self.warmup = WarmupScheduler(config, is_recording=lambda: self.recording.is_recording,
-                                      rephrasing_first=lambda: self.recording.rephrasing_expected())
+        self.warmup = WarmupScheduler(
+            config, is_recording=lambda: self.recording.is_recording, rephrasing_first=lambda: self.recording.rephrasing_expected()
+        )
         self.permissions = MacPermissions(self.ctx, dialog_parent=lambda: self.settings)
         self.text_output = TextOutput(config, self.ctx.tr, self.ctx.notifier.show, self.permissions.warn)
         # Local transcription; runs only while enabled and needed (see LocalEngineController).
         self.local_engine = LocalEngineController(self.ctx)
-        self.pipeline = TranscriptionPipeline(self.ctx, self.text_output, self.warmup, self.workers,
-                                              local_engine=self.local_engine)
+        self.pipeline = TranscriptionPipeline(self.ctx, self.text_output, self.warmup, self.workers, local_engine=self.local_engine)
         # Preload short sound effects & prepare reusable output streams for low latency.
         self.sound_player = SoundPlayer(resource_path)
         # Turned off, no output stream is opened (and on Windows no keepalive runs).
         self.sound_player.set_enabled(bool(config.get("play_sounds", True)))
         self.sound_player.preload(["sound_start.wav", "sound_end.wav"])
         self.recording = RecordingController(
-            self.ctx, permissions=self.permissions, warmup=self.warmup, output=self.text_output,
-            pipeline=self.pipeline, sounds=self.sound_player,
-            open_settings=lambda: self.settings.show_window(), palette_anchor=lambda: self.tray.anchor(),
+            self.ctx,
+            permissions=self.permissions,
+            warmup=self.warmup,
+            output=self.text_output,
+            pipeline=self.pipeline,
+            sounds=self.sound_player,
+            open_settings=lambda: self.settings.show_window(),
+            palette_anchor=lambda: self.tray.anchor(),
         )
         self.hotkeys = HotkeyController(self.ctx, self.recording, self.permissions)
         self.post_rephrase = PostRephraseController(self.ctx, self.text_output, self.pipeline)
         self.files = FileActions(self.ctx)
         # The terminal command and the Start menu entry, kept up to date at every start.
         self.system_integration = SystemIntegration(self.ctx)
-        self.settings = SettingsWindow(self.ctx, recording=self.recording, hotkeys=self.hotkeys,
-                                       files=self.files, quit_app=self.quit_app, local_engine=self.local_engine)
-        self.tray = TrayController(self.ctx, self.settings, self.settings, recording=self.recording,
-                                   pipeline=self.pipeline, files=self.files, local_engine=self.local_engine,
-                                   restart=self.restart_app, quit_app=self.quit_app)
+        self.settings = SettingsWindow(
+            self.ctx,
+            recording=self.recording,
+            hotkeys=self.hotkeys,
+            files=self.files,
+            quit_app=self.quit_app,
+            local_engine=self.local_engine,
+        )
+        self.tray = TrayController(
+            self.ctx,
+            self.settings,
+            self.settings,
+            recording=self.recording,
+            pipeline=self.pipeline,
+            files=self.files,
+            local_engine=self.local_engine,
+            restart=self.restart_app,
+            quit_app=self.quit_app,
+        )
         self.tray.build()
         self.hotkeys.restart()
 
@@ -152,6 +173,8 @@ class WhisperTyperApp(QObject):
 
     def _on_hotkey_action(self, action: str, detected_ns: Optional[int] = None) -> None:
         """Dispatch a hotkey action (GUI thread)."""
+        if self._closing:
+            return
         recording = self.recording
         if action == "transcription":
             if self.ctx.config.get("push_to_talk", False):
@@ -178,8 +201,7 @@ class WhisperTyperApp(QObject):
         self.sound_player.set_enabled(bool(self.ctx.config.get("play_sounds", True)))
         self.pipeline.reload_replacements()
         if self.ctx.last_save_ok:  # A failed write was already reported by the settings window.
-            self.ctx.notifier.show(self.ctx.tr("settings_saved_message", hotkey=self.ctx.config["hotkey"]),
-                                   BALLOON_SHORT_MS)
+            self.ctx.notifier.show(self.ctx.tr("settings_saved_message", hotkey=self.ctx.config["hotkey"]), BALLOON_SHORT_MS)
         self.tray.set_tooltip(self.ctx.tr("tray_ready_tooltip", hotkey=self.ctx.config["hotkey"]))
         self.apply_logging_configuration()
         set_ip_family(self.ctx.config.get("network_ip_family", "auto"))
@@ -196,12 +218,10 @@ class WhisperTyperApp(QObject):
         self._file_log_handler = apply_logging_config(self.ctx.config, self._file_log_handler)
 
     def restart_app(self) -> None:
-        """Relaunch WhisperTyper: spawn a fresh instance (``-r`` reclaims the lock), then exit.
+        """Drain this instance before the replacement can reclaim the lock."""
+        self._shutdown(restart=True)
 
-        The global listeners and background capture stop first, so the low-level keyboard hook
-        is gone before the new instance's ``-r`` hard-stops this one; an orphaned hook would
-        otherwise cause system-wide input lag.
-        """
+    def _launch_replacement(self) -> bool:
         if getattr(sys, "frozen", False):
             program, arguments = sys.executable, ["-r"]
         else:
@@ -209,45 +229,63 @@ class WhisperTyperApp(QObject):
         if self.settings.isVisible():
             arguments += ["--show-settings", str(self.settings.tabs.currentIndex())]
 
-        logging.info(f"Restarting application: {program} {arguments}")
         try:
-            self.hotkeys.stop()
-            self.recording.stop_background_capture()
-        except Exception:
-            pass
-
-        # PyQt6 returns ``(started, pid)``; the tuple itself is always truthy.
-        started, _pid = QProcess.startDetached(program, arguments)
-        if not started:
-            logging.error("Failed to launch a new instance for restart.")
-            # This instance keeps running: give it its hotkeys and warm microphone back.
-            self.hotkeys.restart()
-            self.recording.apply_settings()
-            self.ctx.notifier.show(self.ctx.tr("restart_failed_message"), BALLOON_INFO_MS)
-            return
-        # The new instance starts its own engine; this one's would otherwise outlive the app.
-        self.local_engine.shutdown()
-        app = QApplication.instance()
-        if app is not None:
-            app.quit()
+            started, _pid = QProcess.startDetached(program, arguments)
+            return started
+        except (OSError, RuntimeError):
+            return False
 
     def quit_app(self) -> None:
         """Quit cleanly, optionally after a confirmation dialog."""
+        if self._closing:
+            return
         tr = self.ctx.tr
         if not self.ctx.config.get("quit_without_confirmation", False):
-            if not message_dialog.ask(self.settings, tr("quit_dialog_title"), tr("quit_dialog_text"),
-                                      tr("quit_confirm_button"), tr("dialog_cancel_button")):
+            if not message_dialog.ask(
+                self.settings, tr("quit_dialog_title"), tr("quit_dialog_text"), tr("quit_confirm_button"), tr("dialog_cancel_button")
+            ):
                 return
 
-        logging.info("Quitting application.")
+        self._shutdown(restart=False)
+
+    def _shutdown(self, restart: bool) -> None:
+        """Stop producers, then let Qt dispatch pending completions until the last reader leaves."""
+        if self._closing:
+            return
+        self._closing = True
+        self.pipeline.shutdown()
+        self.tray.cancel_preflight()
+        self.settings.setEnabled(False)
+        if self.tray.tray_menu is not None:
+            self.tray.tray_menu.setEnabled(False)
+        self.hotkeys.stop()
         self.warmup.close()
         self.recording.abandon_prompt_selection()
-        self.hotkeys.stop()
         self.recording.shutdown()
-        self.workers.drain()
+        self.text_output.cancel_pending()
+        self.workers.drain(
+            lambda: self._finish_shutdown(restart),
+            lambda: self.warmup.http.running or self.settings.connection_test_running,
+            lambda: self.ctx.notifier.show(self.ctx.tr("shutdown_wait_message"), 0, spinner=True),
+        )
+
+    def _finish_shutdown(self, restart: bool) -> None:
+        """Keep services recoverable until a replacement has actually started."""
+        self.text_output.restore_clipboard_now()
+        if restart and not self._launch_replacement():
+            self.workers.accepting = True
+            self.pipeline.closing = False
+            self._closing = False
+            self.settings.setEnabled(True)
+            if self.tray.tray_menu is not None:
+                self.tray.tray_menu.setEnabled(True)
+            self.hotkeys.restart()
+            self.recording.apply_settings()
+            self.warmup.resume()
+            self.ctx.notifier.show(self.ctx.tr("restart_failed_message"), BALLOON_INFO_MS)
+            return
         self.local_engine.shutdown()
         close_transport()
-        self.text_output.restore_clipboard_now()
         try:
             # Close sound playback streams + PyAudio (owned by SoundPlayer)
             self.sound_player.close()

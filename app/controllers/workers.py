@@ -1,10 +1,32 @@
 """One place that runs request workers on their own QThread and tracks them until they finish."""
+
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 
-from PyQt6.QtCore import QObject, QThread
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal
+
+from app.services.transcription import UploadThread
+
+
+class _Task(QObject):
+    """Send only a value back to the controller thread."""
+
+    done = pyqtSignal(object)
+
+    def __init__(self, work: Callable[[], Any]) -> None:
+        super().__init__()
+        self.work = work
+
+    def run(self) -> None:
+        try:
+            result = self.work()
+        except Exception as error:
+            logging.warning("background_task_failed error=%s", type(error).__name__)
+            result = None
+        self.done.emit(result)
 
 
 class WorkerThreads:
@@ -12,6 +34,7 @@ class WorkerThreads:
 
     def __init__(self) -> None:
         """No threads are running yet."""
+        self.accepting = True
         self._running: List[Tuple[QThread, QObject]] = []
 
     def start(self, worker: Any, outcomes: Sequence[Any], queued: Optional[Callable[[], None]] = None) -> None:
@@ -19,6 +42,8 @@ class WorkerThreads:
 
         ``queued`` runs immediately before the thread starts, e.g. to record a timing milestone.
         """
+        if not self.accepting:
+            return
         thread = QThread()
         worker.moveToThread(thread)
         self._running.append((thread, worker))
@@ -42,17 +67,32 @@ class WorkerThreads:
         """Threads that have not finished yet."""
         return [thread for thread, _worker in self._running]
 
-    def drain(self) -> None:
-        """Ask in-flight threads to finish before exit.
+    def submit(self, work: Callable[[], Any], finished: Callable[[Any], None]) -> None:
+        """Run blocking work and queue its result on the caller's Qt thread."""
+        task = _Task(work)
+        task.done.connect(finished)
+        self.start(task, (task.done,))
 
-        A QThread that is still running an HTTP request when the interpreter tears down
-        triggers Qt's "QThread: Destroyed while thread is still running" abort, so each one
-        gets a short grace period to unwind.
-        """
-        for thread in self.running:
-            try:
-                if thread.isRunning():
-                    thread.quit()
-                    thread.wait(2000)
-            except Exception as e:
-                logging.debug(f"Worker thread drain skipped one thread: {e}")
+    def drain(self, finished: Callable[[], None], busy: Callable[[], bool], on_timeout: Callable[[], None]) -> None:
+        """One grace period for all readers. A slow worker keeps ownership until it exits."""
+        self.accepting = False
+        deadline = time.monotonic() + 2
+        warned = False
+
+        def poll() -> None:
+            nonlocal warned
+            if not self._running and not UploadThread.active() and not busy():
+                finished()
+                return
+            if not warned and time.monotonic() >= deadline:
+                logging.warning(
+                    "shutdown_wait workers=%s uploads=%s other_http=%s",
+                    [type(worker).__name__ for _, worker in self._running],
+                    UploadThread.active(),
+                    busy(),
+                )
+                on_timeout()
+                warned = True
+            QTimer.singleShot(100 if warned else 20, poll)
+
+        poll()

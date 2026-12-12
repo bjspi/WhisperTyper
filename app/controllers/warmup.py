@@ -1,4 +1,5 @@
 """Keep the API origins' connections warm while the user is active."""
+
 from __future__ import annotations
 
 from typing import Any, Callable, Dict
@@ -12,8 +13,7 @@ from app.services.http_warmup import WARM_INTERVAL_S, HttpWarmup
 class WarmupScheduler(QObject):
     """Re-warm the configured endpoints periodically and right after user activity."""
 
-    def __init__(self, config: Dict[str, Any], is_recording: Callable[[], bool],
-                 rephrasing_first: Callable[[], bool]) -> None:
+    def __init__(self, config: Dict[str, Any], is_recording: Callable[[], bool], rephrasing_first: Callable[[], bool]) -> None:
         """``rephrasing_first`` puts the rephrasing origin first when a prompt was chosen."""
         super().__init__()
         self._config = config
@@ -38,13 +38,21 @@ class WarmupScheduler(QObject):
             return
         config = self._config
         # An origin no request can go to (no usable key) is not worth a connection.
-        endpoints = (config.get("api_endpoint", "") if transcription_configured(config) else "",
-                     config.get("rephrasing_api_url", "") if rephrasing_configured(config) else "")
+        endpoints = (
+            config.get("api_endpoint", "") if transcription_configured(config) else "",
+            config.get("rephrasing_api_url", "") if rephrasing_configured(config) else "",
+        )
         if not any(endpoints):
             return
         if self._rephrasing_first():
             endpoints = endpoints[::-1]
         self.http.schedule(endpoints, config.get("proxy_url", ""), config.get("use_local_px_proxy", False))
+
+    def resume(self) -> None:
+        """Reopen the scheduler after an unsuccessful restart."""
+        self.http = HttpWarmup()
+        self._timer.start()
+        self.schedule(activate=True)
 
     def close(self) -> None:
         """Stop warming at quit."""

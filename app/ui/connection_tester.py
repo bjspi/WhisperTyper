@@ -4,6 +4,7 @@ Single responsibility: drive the three "Test connection" buttons — read the cu
 values, run the network probe (via ``services.net`` / ``services.rephrasing``) off the GUI
 thread and report the outcome in message dialogs. The networking itself lives in ``services``.
 """
+
 from __future__ import annotations
 
 import logging
@@ -79,7 +80,8 @@ class ConnectionTester(QObject):
         button, caption, report = result
         button.setEnabled(True)
         button.setText(caption)
-        report()
+        if self._w.isEnabled():
+            report()
 
     def wait(self, timeout: float = 10.0) -> None:
         """Block until the running test has reported (for tests; the app never waits)."""
@@ -90,8 +92,7 @@ class ConnectionTester(QObject):
     def _form_proxies(self) -> Optional[Dict[str, str]]:
         """Proxies from the current (unsaved) proxy fields."""
         w = self._w
-        return net.proxies_for({"proxy_url": w.proxy_url_input.text(),
-                                "use_local_px_proxy": w.use_px_proxy_checkbox.isChecked()})
+        return net.proxies_for({"proxy_url": w.proxy_url_input.text(), "use_local_px_proxy": w.use_px_proxy_checkbox.isChecked()})
 
     def _fail(self, title_key: str, text_key: str, **kwargs: Any) -> None:
         """Warn about missing settings or a failed test."""
@@ -101,8 +102,9 @@ class ConnectionTester(QObject):
     def _crash(self, error: Exception) -> None:
         """Report an unexpected exception raised by a test."""
         tr = self._w.translator.tr
-        message_dialog.inform(self._w, tr("api_test_fail_title"), tr("api_test_exception_text", error=str(error)),
-                              tr("ok_button"), message_dialog.ERROR)
+        message_dialog.inform(
+            self._w, tr("api_test_fail_title"), tr("api_test_exception_text", error=str(error)), tr("ok_button"), message_dialog.ERROR
+        )
 
     def test_transcription(self) -> None:
         """Send a tiny test audio to the endpoint and report the classified outcome."""
@@ -134,11 +136,9 @@ class ConnectionTester(QObject):
         message = w.translator.tr(f"conn_test_{result_key}", detail=detail)
         # Only a genuine 200 is a success; anything else must not read as "everything is fine".
         if result_key == "ok":
-            message_dialog.inform(w, w.translator.tr("conn_test_title"), message, w.translator.tr("ok_button"),
-                                  message_dialog.SUCCESS)
+            message_dialog.inform(w, w.translator.tr("conn_test_title"), message, w.translator.tr("ok_button"), message_dialog.SUCCESS)
         else:
-            message_dialog.inform(w, w.translator.tr("conn_test_title"), message, w.translator.tr("ok_button"),
-                                  message_dialog.WARNING)
+            message_dialog.inform(w, w.translator.tr("conn_test_title"), message, w.translator.tr("ok_button"), message_dialog.WARNING)
 
     def test_internet(self) -> None:
         """Test plain internet reachability, honoring the proxy / px settings."""
@@ -165,9 +165,13 @@ class ConnectionTester(QObject):
         """Show the reachability success, naming px when it carried the request."""
         w = self._w
         key = "internet_test_ok_px" if used_px else "internet_test_ok"
-        message_dialog.inform(w, w.translator.tr("internet_test_title"),
-                              w.translator.tr(key, detail=f"HTTP {status_code}"), w.translator.tr("ok_button"),
-                              message_dialog.SUCCESS)
+        message_dialog.inform(
+            w,
+            w.translator.tr("internet_test_title"),
+            w.translator.tr(key, detail=f"HTTP {status_code}"),
+            w.translator.tr("ok_button"),
+            message_dialog.SUCCESS,
+        )
 
     def _report_internet_failed(self, reason_key: str, detail: str, px_hint: bool) -> None:
         """Show the reachability failure with its classified reason."""
@@ -176,8 +180,7 @@ class ConnectionTester(QObject):
         message = w.translator.tr("internet_test_fail", detail=f"[{reason_key}] {detail}")
         if px_hint:
             message += "\n\n" + w.translator.tr("internet_test_px_hint")
-        message_dialog.inform(w, w.translator.tr("internet_test_title"), message, w.translator.tr("ok_button"),
-                              message_dialog.WARNING)
+        message_dialog.inform(w, w.translator.tr("internet_test_title"), message, w.translator.tr("ok_button"), message_dialog.WARNING)
 
     def test_rephrasing(self) -> None:
         """Send a minimal chat request with the current rephrasing settings."""
@@ -194,7 +197,10 @@ class ConnectionTester(QObject):
             response_text = rephrase_text(
                 system_prompt="You are a test assistant.",
                 user_prompt="Reply with only the word 'Success'.",
-                api_url=api_url, api_key=api_key, model=model, temperature=0.0,
+                api_url=api_url,
+                api_key=api_key,
+                model=model,
+                temperature=0.0,
                 proxies=proxies,
             )
             return partial(self._report_rephrasing, response_text)
@@ -205,8 +211,12 @@ class ConnectionTester(QObject):
         """Show whether the model answered with the expected word."""
         w = self._w
         if "success" in response_text.lower():
-            message_dialog.inform(w, w.translator.tr("api_test_success_title"),
-                                  w.translator.tr("api_test_success_text", response=response_text),
-                                  w.translator.tr("ok_button"), message_dialog.SUCCESS)
+            message_dialog.inform(
+                w,
+                w.translator.tr("api_test_success_title"),
+                w.translator.tr("api_test_success_text", response=response_text),
+                w.translator.tr("ok_button"),
+                message_dialog.SUCCESS,
+            )
         else:
             self._fail("api_test_fail_title", "api_test_unexpected_response_text", response=response_text)

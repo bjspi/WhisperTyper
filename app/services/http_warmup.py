@@ -1,4 +1,5 @@
 """Auth-free transport warming on a daemon; recording/upload never wait for it."""
+
 from __future__ import annotations
 
 import queue
@@ -67,6 +68,11 @@ class HttpWarmup:
         """Enqueue only a URL/proxy snapshot; DNS/proxy detection happen off the GUI."""
         if not self._stopped:
             self._queue.put((endpoints, proxy_url, use_px))
+
+    @property
+    def running(self) -> bool:
+        """Indicate whether the HTTP worker may still be using the shared pool."""
+        return self._thread.is_alive()
 
     def close(self) -> None:
         """Stop without waiting for a network timeout on the GUI thread."""

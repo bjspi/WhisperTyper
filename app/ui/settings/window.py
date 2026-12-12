@@ -1,4 +1,5 @@
 """The settings window: composes the pages, loads/saves the form and announces changes."""
+
 from __future__ import annotations
 
 import copy
@@ -49,8 +50,7 @@ _DEFAULT_WINDOW_WIDTH = 760
 _LIVE_MIRRORED_KEYS = ("post_rephrasing_entries", "ui_language")
 
 
-class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, ThemePage, ModernChrome,
-                     ModernPromptsPage):
+class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, ThemePage, ModernChrome, ModernPromptsPage):
     """Settings form; the runtime components react to its signals instead of being driven from here."""
 
     #: The form was validated and written to the config (and disk).
@@ -60,9 +60,16 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
     #: The UI language changed; other translated surfaces (tray menu) rebuild.
     language_changed = pyqtSignal()
 
-    def __init__(self, ctx: AppContext, *, recording: RecordingController, hotkeys: HotkeyController,
-                 files: FileActions, quit_app: Callable[[], None],
-                 local_engine: Optional[LocalEngineController] = None) -> None:
+    def __init__(
+        self,
+        ctx: AppContext,
+        *,
+        recording: RecordingController,
+        hotkeys: HotkeyController,
+        files: FileActions,
+        quit_app: Callable[[], None],
+        local_engine: Optional[LocalEngineController] = None,
+    ) -> None:
         """Build the window from main_window.ui and load the saved configuration into it."""
         super().__init__()
         self.ctx = ctx
@@ -87,8 +94,9 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
             self.tabs.insertTab(self.tabs.indexOf(self._api_keys_tab) + 1, self._local_engine_tab, "")
         else:
             self._local_engine_tab.hide()  # macOS: no local engine; the page stays only for the form logic
-        self._replacements_tab = ReplacementsTab(self.config["replacements_rules"], self.config["replacements_enabled"],
-                                                 self.translator, self)
+        self._replacements_tab = ReplacementsTab(
+            self.config["replacements_rules"], self.config["replacements_enabled"], self.translator, self
+        )
         self.tabs.insertTab(self.tabs.indexOf(self.general_tab), self._replacements_tab, "")
         self._init_transcription_page()
         self._build_recording_controls()
@@ -111,10 +119,8 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
         self.test_transcription_api_button.clicked.connect(self._connection_tester.test_transcription)
         self.test_rephrasing_api_button.clicked.connect(self._connection_tester.test_rephrasing)
         self.test_internet_button.clicked.connect(self._connection_tester.test_internet)
-        self.set_hotkey_button.clicked.connect(
-            lambda: self._hotkeys.start_capture(self.hotkey_display, self.set_hotkey_button))
-        self.set_pr_hotkey_button.clicked.connect(
-            lambda: self._hotkeys.start_capture(self.pr_hotkey_display, self.set_pr_hotkey_button))
+        self.set_hotkey_button.clicked.connect(lambda: self._hotkeys.start_capture(self.hotkey_display, self.set_hotkey_button))
+        self.set_pr_hotkey_button.clicked.connect(lambda: self._hotkeys.start_capture(self.pr_hotkey_display, self.set_pr_hotkey_button))
         self.liveprompt_help_button.setFixedSize(22, 22)  # Rendered as a round "?" badge by the theme.
         self.liveprompt_help_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.liveprompt_help_button.clicked.connect(self.show_liveprompt_help)
@@ -193,23 +199,30 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
     def _init_transformations_page(self) -> None:
         """Prompt editor on the Prompts tab; edits are mirrored into the live config."""
         # Description texts take minimal height; the editor splitter takes the rest.
-        for label in (self.transformations_tab_description_label, self.transformations_unavailable_label,
-                      self.transformations_info_label):
+        for label in (self.transformations_tab_description_label, self.transformations_unavailable_label, self.transformations_info_label):
             label.setSizePolicy(label.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Maximum)
         self.splitter.setSizePolicy(self.splitter.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Expanding)
         self._transformations = TransformationsEditor(
-            self.config.get("post_rephrasing_entries", []), self.translator, splitter=self.splitter,
-            list_placeholder=self.post_rp_list_placeholder, caption_edit=self.post_rp_caption_edit,
-            text_label=self.text_label, text_edit=self.post_rp_text_edit,
+            self.config.get("post_rephrasing_entries", []),
+            self.translator,
+            splitter=self.splitter,
+            list_placeholder=self.post_rp_list_placeholder,
+            caption_edit=self.post_rp_caption_edit,
+            text_label=self.text_label,
+            text_edit=self.post_rp_text_edit,
             show_during_recording=self.post_rp_show_during_recording_checkbox,
             auto_apply=self.post_rp_auto_apply_checkbox,
             instruction=InstructionControls(
-                active=self.post_rp_instruction_enabled_checkbox, options=self.post_rp_instruction_options,
-                trigger_enabled=self.liveprompt_enabled_checkbox, trigger_words=self.liveprompt_trigger_words_input,
+                active=self.post_rp_instruction_enabled_checkbox,
+                options=self.post_rp_instruction_options,
+                trigger_enabled=self.liveprompt_enabled_checkbox,
+                trigger_words=self.liveprompt_trigger_words_input,
                 scan_depth=self.liveprompt_trigger_scan_depth_input,
-                strip_trigger=self.liveprompt_strip_trigger_checkbox, selection_context=self.rephrase_context_checkbox,
+                strip_trigger=self.liveprompt_strip_trigger_checkbox,
+                selection_context=self.rephrase_context_checkbox,
             ),
-            add_button=self.post_rp_add_btn, remove_button=self.post_rp_remove_btn,
+            add_button=self.post_rp_add_btn,
+            remove_button=self.post_rp_remove_btn,
             selection_context_supported=PLATFORMS["not_macos"],
         )
         self.post_rp_list = self._transformations.list
@@ -226,8 +239,7 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
 
     def _unsaved_live_values(self) -> Dict[str, Any]:
         """Saved values of the live-mirrored keys that hold edits not saved yet ({} without any)."""
-        return {key: copy.deepcopy(saved) for key, saved in self._live_snapshot.items()
-                if self.config.get(key) != saved}
+        return {key: copy.deepcopy(saved) for key, saved in self._live_snapshot.items() if self.config.get(key) != saved}
 
     def _discard_live_edits(self) -> None:
         """Put the live-mirrored keys back to their saved values and reload the pages showing them."""
@@ -293,9 +305,13 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
         try:
             Replacements(raw_rules)
         except ReplacementError as error:
-            message_dialog.inform(self, self.translator.tr("tab_replacements"),
-                                  self.translator.tr("replacements_invalid", line=error.line),
-                                  self.translator.tr("ok_button"), message_dialog.WARNING)
+            message_dialog.inform(
+                self,
+                self.translator.tr("tab_replacements"),
+                self.translator.tr("replacements_invalid", line=error.line),
+                self.translator.tr("ok_button"),
+                message_dialog.WARNING,
+            )
             self._reveal_page(self._replacements_tab)
             self._replacements_tab.editor.setFocus()
             return
@@ -303,10 +319,13 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
             return
         warnings = self._collect_validation_warnings(self.model_dropdown.currentText().strip())
         if warnings:
-            message_dialog.inform(self, self.translator.tr("validation_warning_title"),
-                                  self.translator.tr("validation_warning_text") + "\n\n"
-                                  + "\n".join(f"• {w}" for w in warnings),
-                                  self.translator.tr("ok_button"), message_dialog.WARNING)
+            message_dialog.inform(
+                self,
+                self.translator.tr("validation_warning_title"),
+                self.translator.tr("validation_warning_text") + "\n\n" + "\n".join(f"• {w}" for w in warnings),
+                self.translator.tr("ok_button"),
+                message_dialog.WARNING,
+            )
         # Live-mirrored keys already hold the edits; their saved values are in the snapshot.
         before = {**copy.deepcopy(self.config), **self._live_snapshot}
         if not self._save_api_settings():
@@ -326,9 +345,13 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
         hotkeys_changed |= rephrasing_enabled(before) != rephrasing_enabled(self.config)
 
         if not self.ctx.save_config(with_unsaved_edits=True, notify=False):
-            message_dialog.inform(self, self.translator.tr("settings_save_failed_title"),
-                                  self.translator.tr("settings_save_failed_text", error=self.ctx.save_error()),
-                                  self.translator.tr("ok_button"), message_dialog.ERROR)
+            message_dialog.inform(
+                self,
+                self.translator.tr("settings_save_failed_title"),
+                self.translator.tr("settings_save_failed_text", error=self.ctx.save_error()),
+                self.translator.tr("ok_button"),
+                message_dialog.ERROR,
+            )
         logging.info("settings_saved changes: %s", describe_changes(before, self.config))
         self._snapshot_live_config()
         self.update_hotkey_badge()
@@ -341,10 +364,13 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
         for field in (self.hotkey_display, self.pr_hotkey_display):
             if not is_clipboard_shortcut(field.text()):
                 continue
-            message_dialog.inform(self, self.translator.tr("hotkey_clipboard_conflict_title"),
-                                  self.translator.tr("hotkey_clipboard_conflict_text",
-                                                     hotkey=pretty_hotkey(normalize_hotkey_string(field.text()))),
-                                  self.translator.tr("ok_button"), message_dialog.WARNING)
+            message_dialog.inform(
+                self,
+                self.translator.tr("hotkey_clipboard_conflict_title"),
+                self.translator.tr("hotkey_clipboard_conflict_text", hotkey=pretty_hotkey(normalize_hotkey_string(field.text()))),
+                self.translator.tr("ok_button"),
+                message_dialog.WARNING,
+            )
             for index in range(self.tabs.count()):
                 tab = self.tabs.widget(index)
                 if tab is not None and tab.isAncestorOf(field):
@@ -365,8 +391,12 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
         self.config["post_rephrase_hotkey"] = pending_pr
         if is_MACOS:
             # Restarting the listener at runtime conflicts with the macOS accessibility permissions.
-            message_dialog.inform(self, self.translator.tr("macos_hotkey_restart_title"),
-                                  self.translator.tr("macos_hotkey_restart_text"), self.translator.tr("ok_button"))
+            message_dialog.inform(
+                self,
+                self.translator.tr("macos_hotkey_restart_title"),
+                self.translator.tr("macos_hotkey_restart_text"),
+                self.translator.tr("ok_button"),
+            )
             return False
         return True
 
@@ -415,7 +445,9 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
             t_painted = time.perf_counter()
             logging.info(
                 "show_settings_window timing: show/raise/activate=%.0fms, first_paint_flush=%.0fms, total=%.0fms",
-                (t_shown - t0) * 1000, (t_painted - t_shown) * 1000, (t_painted - t0) * 1000,
+                (t_shown - t0) * 1000,
+                (t_painted - t_shown) * 1000,
+                (t_painted - t0) * 1000,
             )
 
             geo = self.geometry()
@@ -424,8 +456,7 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
             screen_info = ""
             if screen:
                 sg = screen.availableGeometry()
-                screen_info = (f", screen='{screen.name()}' "
-                               f"available=({sg.x()},{sg.y()},{sg.width()}x{sg.height()})")
+                screen_info = f", screen='{screen.name()}' available=({sg.x()},{sg.y()},{sg.width()}x{sg.height()})"
             logging.info(
                 "Settings window shown: "
                 f"visible={self.isVisible()}, active={self.isActiveWindow()}, minimized={self.isMinimized()}, "
@@ -439,6 +470,11 @@ class SettingsWindow(ApiPage, TranscriptionPage, RecordingPage, GeneralPage, The
         # Refresh the mic list AFTER the window is visible, on the next event-loop tick, so a slow
         # PyAudio enumeration never blocks the window from appearing.
         QTimer.singleShot(0, self.populate_input_devices)
+
+    @property
+    def connection_test_running(self) -> bool:
+        """Keep the shared HTTP pool alive through a settings connection test."""
+        return self._connection_tester.busy
 
     def show_local_engine(self) -> None:
         """Open the window on the local transcription page."""

@@ -1,4 +1,5 @@
 """System-tray icon and menu: actions, live recording meter and the self-update entry."""
+
 from __future__ import annotations
 
 import logging
@@ -7,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional, Protocol, Tuple
 
-from PyQt6.QtCore import QObject, QPoint, Qt, QTimer
+from PyQt6.QtCore import QObject, QPoint, QTimer
 from PyQt6.QtGui import QAction, QCursor, QIcon
 from PyQt6.QtWidgets import QApplication, QFileDialog, QLabel, QStyle, QSystemTrayIcon, QWidget
 
@@ -105,10 +106,19 @@ def _offer(action: QAction, shown: bool, usable: bool = True) -> None:
 class TrayController(QObject):
     """Own the tray icon, its context menu and the recording-state icon."""
 
-    def __init__(self, ctx: AppContext, window: QWidget, settings: SettingsWindowLike, *,
-                 recording: RecordingController, pipeline: TranscriptionPipeline, files: FileActions,
-                 restart: Callable[[], None], quit_app: Callable[[], None],
-                 local_engine: Optional[LocalEngineController] = None) -> None:
+    def __init__(
+        self,
+        ctx: AppContext,
+        window: QWidget,
+        settings: SettingsWindowLike,
+        *,
+        recording: RecordingController,
+        pipeline: TranscriptionPipeline,
+        files: FileActions,
+        restart: Callable[[], None],
+        quit_app: Callable[[], None],
+        local_engine: Optional[LocalEngineController] = None,
+    ) -> None:
         """Icon, menu and dialogs belong to ``window`` (the settings window) so they share its theme."""
         super().__init__()
         self._ctx = ctx
@@ -116,6 +126,7 @@ class TrayController(QObject):
         self._settings = settings
         self._recording = recording
         self._pipeline = pipeline
+        self._picker_generation = 0
         self._files = files
         self._restart = restart
         self._quit = quit_app
@@ -402,8 +413,9 @@ class TrayController(QObject):
             return
         if not self._settings.select_transcription_provider(provider):
             return
-        self._ctx.notifier.show(self._ctx.tr("tray_transcription_switched_message",
-                                             provider=provider_label(self._ctx.tr, provider)), BALLOON_SHORT_MS)
+        self._ctx.notifier.show(
+            self._ctx.tr("tray_transcription_switched_message", provider=provider_label(self._ctx.tr, provider)), BALLOON_SHORT_MS
+        )
 
     # --- Local transcription submenu ---------------------------------------------------
     def _build_local_menu(self, tray_menu: BadgeTrayMenu) -> None:
@@ -477,6 +489,8 @@ class TrayController(QObject):
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         """Left-click opens the menu; double-click copies the last transcription (if enabled)."""
+        if self._pipeline.closing:
+            return
         double_click_copy = self._ctx.config.get("systray_double_click_copy", True)
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
             # Windows emits another Trigger when the second button press of a double-click is
@@ -519,7 +533,6 @@ class TrayController(QObject):
             return
         logging.info(f"Re-transcribing last recording: {latest}")
         # No fresh selection context on a manual re-transcribe of an existing file.
-        self._pipeline.selection_context = ""
         self._pipeline.start(latest, output_mode="clipboard")
 
     def mark_last_recording_bad(self) -> None:
@@ -541,7 +554,8 @@ class TrayController(QObject):
 
     def transcribe_audio_files(self) -> None:
         """Pick audio (or, with ffmpeg, video) files and transcribe them; results go to the clipboard."""
-        if not self._require_transcription_settings():
+        self.cancel_preflight()
+        if self._pipeline.closing or not self._require_transcription_settings():
             return
         config, tr = self._ctx.config, self._ctx.tr
         # With ffmpeg available we can also accept video containers (audio is extracted first).
@@ -575,41 +589,50 @@ class TrayController(QObject):
             self._settings.show_window()
             return
 
-        language = self._ask_file_language(paths, ffmpeg_exe)
-        if language is None:
-            return
-        self._pipeline.selection_context = ""
-        if len(paths) == 1:
-            logging.info("Transcribing selected file: %s language=%s", paths[0], language or "auto")
-            self._pipeline.start(paths[0], output_mode="clipboard", language=language)
-        else:
-            logging.info("Transcribing %d selected files as a batch, language=%s", len(paths), language or "auto")
-            self._pipeline.start_batch(paths, language)
+        self._preflight(paths, ffmpeg_exe)
 
-    def _ask_file_language(self, paths: List[str], ffmpeg_exe: Optional[str]) -> Optional[str]:
-        """The spoken language for the picked files ("" detects it), or None when cancelled.
+    def cancel_preflight(self) -> None:
+        """A newer picker, including a cancelled picker, supersedes outstanding probes."""
+        self._picker_generation += 1
 
-        The question also names the files that are too long for one upload even at the minimum
-        bitrate and will be split into parts.
-        """
+    def _preflight(self, paths: List[str], ffmpeg_exe: Optional[str]) -> None:
+        """Probe files away from Qt and present only the current selection."""
+        generation = self._picker_generation
         config = self._ctx.config
         limits = upload_limits(config)
 
         def parts_of(path: str) -> int:
-            return upload_parts(ffmpeg_exe, path, transcode_source=bool(ffmpeg_exe) and is_transcoded(path),
-                                max_bytes=limits.max_bytes, min_bitrate_kbps=limits.min_bitrate_kbps)
+            if generation != self._picker_generation:
+                return 1
+            return upload_parts(
+                ffmpeg_exe,
+                path,
+                transcode_source=bool(ffmpeg_exe) and is_transcoded(path),
+                max_bytes=limits.max_bytes,
+                min_bitrate_kbps=limits.min_bitrate_kbps,
+            )
 
-        # Videos and voice messages are measured with ffmpeg (~0.1 s each); in parallel, a picked
-        # batch does not hold up the dialog.
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            with ThreadPoolExecutor() as pool:
-                file_parts = list(pool.map(parts_of, paths))
-        finally:
-            QApplication.restoreOverrideCursor()
-        splits = [SplitFile(path, parts) for path, parts in zip(paths, file_parts) if parts > 1]
-        dark = theme.resolve_dark(config.get("color_theme", "system"), QApplication.instance())
-        return ask_language(self._window, self._ctx.tr, paths, config["input_language"], splits, limits, dark)
+        def measure() -> List[int]:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                return list(pool.map(parts_of, paths))
+
+        def ready(counts: Optional[List[int]]) -> None:
+            if generation != self._picker_generation or self._pipeline.closing:
+                return
+            if limits != upload_limits(config):
+                self._preflight(paths, ffmpeg_exe)
+                return
+            splits = [SplitFile(path, parts) for path, parts in zip(paths, counts or []) if parts > 1]
+            dark = theme.resolve_dark(config.get("color_theme", "system"), QApplication.instance())
+            language = ask_language(self._window, self._ctx.tr, paths, config["input_language"], splits, limits, dark)
+            if language is None or generation != self._picker_generation:
+                return
+            if len(paths) == 1:
+                self._pipeline.start(paths[0], output_mode="clipboard", language=language)
+            else:
+                self._pipeline.start_batch(paths, language)
+
+        self._pipeline.workers.submit(measure, ready)
 
     # --- Self-update (release tags) -------------------------------------------------------
     def check_for_updates(self) -> None:
@@ -647,8 +670,7 @@ class TrayController(QObject):
         elif self.updater.latest is None:
             # After an update (before the restart) ``current`` is the installed release.
             current = self.updater.current.version if self.updater.current else __version__
-            self._update_message("update_up_to_date_title", tr("update_up_to_date_text", version=current),
-                                 message_dialog.SUCCESS)
+            self._update_message("update_up_to_date_title", tr("update_up_to_date_text", version=current), message_dialog.SUCCESS)
         else:
             self._offer_update(self.updater.latest)
 
@@ -657,12 +679,15 @@ class TrayController(QObject):
         tr = self._ctx.tr
         update = tr("update_install_button")
         choice = message_dialog.show_dialog(
-            self._window, tr("update_available_title", version=release.version),
+            self._window,
+            tr("update_available_title", version=release.version),
             tr("update_confirm_text", version=release.version, current=__version__),
             [(tr("update_cancel_button"), message_dialog.SECONDARY), (update, message_dialog.PRIMARY)],
-            message_dialog.UPDATE, details=release_changes(self.updater.root or "", release.tag) or "",
+            message_dialog.UPDATE,
+            details=release_changes(self.updater.root or "", release.tag) or "",
             details_captions=(tr("update_changes_button"), tr("update_changes_hide_button")),
-            window_title=tr("update_dialog_title"))
+            window_title=tr("update_dialog_title"),
+        )
         if choice != update or self.updater.pulling:
             return
         self._ctx.notifier.show(tr("update_running_message"), 0, spinner=True)
@@ -671,8 +696,7 @@ class TrayController(QObject):
     def _on_update_failed_to_start(self) -> None:
         """Git vanished between the availability check and the update."""
         self._ctx.notifier.hide()
-        self._update_message("update_git_missing_title", self._ctx.tr("update_git_missing_text"),
-                             message_dialog.WARNING)
+        self._update_message("update_git_missing_title", self._ctx.tr("update_git_missing_text"), message_dialog.WARNING)
 
     def _force_update(self) -> None:
         """After an explicit confirmation, replace local changes with the newest release."""
@@ -680,10 +704,15 @@ class TrayController(QObject):
         if self.updater.pulling or self.updater.latest is None:
             return
         version = self.updater.latest.version
-        if not message_dialog.ask(self._window, tr("update_force_title", version=version),
-                                  tr("update_force_confirm_text", version=version, path=self.updater.root or ""),
-                                  tr("update_force_confirm_button"), tr("update_cancel_button"),
-                                  message_dialog.WARNING, window_title=tr("update_dialog_title")):
+        if not message_dialog.ask(
+            self._window,
+            tr("update_force_title", version=version),
+            tr("update_force_confirm_text", version=version, path=self.updater.root or ""),
+            tr("update_force_confirm_button"),
+            tr("update_cancel_button"),
+            message_dialog.WARNING,
+            window_title=tr("update_dialog_title"),
+        ):
             return
         self._update_forced = True
         self._ctx.notifier.show(tr("update_running_message"), 0, spinner=True)
@@ -705,13 +734,16 @@ class TrayController(QObject):
             if not forced:
                 message += "\n\n" + tr("update_force_hint", version=version)
             buttons = [close] if forced else [close, (force, message_dialog.DANGER)]
-            if message_dialog.show_dialog(self._window, tr("update_failed_title"), message, buttons,
-                                          message_dialog.ERROR, details, details_captions, window_title) == force:
+            if (
+                message_dialog.show_dialog(
+                    self._window, tr("update_failed_title"), message, buttons, message_dialog.ERROR, details, details_captions, window_title
+                )
+                == force
+            ):
                 self._force_update()
             return
         if not changed:
-            self._update_message("update_up_to_date_title", tr("update_unchanged_text", version=version),
-                                 message_dialog.SUCCESS)
+            self._update_message("update_up_to_date_title", tr("update_unchanged_text", version=version), message_dialog.SUCCESS)
             return
         restart = tr("update_restart_button")
         message = tr("update_success_text")
@@ -720,10 +752,19 @@ class TrayController(QObject):
         if self.updater.requirements_changed and not install_requirements(self._window, tr):
             # The new code may need packages the running interpreter lacks; it could not start.
             message += "\n\n" + tr("update_requirements_hint", command=repair_command() or REQUIREMENTS_FILE)
-        if message_dialog.show_dialog(self._window, tr("update_success_title", version=version), message,
-                                      [(tr("update_later_button"), message_dialog.SECONDARY),
-                                       (restart, message_dialog.PRIMARY)],
-                                      message_dialog.SUCCESS, details, details_captions, window_title) == restart:
+        if (
+            message_dialog.show_dialog(
+                self._window,
+                tr("update_success_title", version=version),
+                message,
+                [(tr("update_later_button"), message_dialog.SECONDARY), (restart, message_dialog.PRIMARY)],
+                message_dialog.SUCCESS,
+                details,
+                details_captions,
+                window_title,
+            )
+            == restart
+        ):
             self._restart()
 
     def _apply_update_indicator(self) -> None:
@@ -731,7 +772,10 @@ class TrayController(QObject):
         if self.update_action is None or self.tray_menu is None:
             return
         latest = self.updater.latest
-        self.update_action.setText(self._ctx.tr("tray_update_available_action", version=latest.version)
-                                   if latest is not None else self._ctx.tr("tray_update_action"))
+        self.update_action.setText(
+            self._ctx.tr("tray_update_available_action", version=latest.version)
+            if latest is not None
+            else self._ctx.tr("tray_update_action")
+        )
         color = self._settings.theme_palette()["accent"] if latest is not None else self._menu_icon_color()
         self.update_action.setIcon(line_icon(_ENTRY_ICONS["tray_update_action"], color))

@@ -1,10 +1,13 @@
 """Recording lifecycle: start/stop/cancel, capture strategy, prompt palette and hand-off to transcription."""
+
 from __future__ import annotations
 
 import logging
+import os
 import time
 import wave
 from collections import deque
+from copy import deepcopy
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from PyQt6.QtCore import QObject, QPoint, QTimer, pyqtSignal
@@ -35,7 +38,6 @@ from app.core.timing import NO_TIMING, OperationTiming
 from app.platform.windows import is_console_foreground_window
 from app.ui import theme
 from app.ui.durations import (
-    BALLOON_ERROR_MS,
     BALLOON_INFO_MS,
     BALLOON_PERSISTENT_MS,
     BALLOON_SHORT_MS,
@@ -77,9 +79,18 @@ class RecordingController(QObject):
     _mic_scout_found = pyqtSignal(int, str, str)
     _mic_scout_heard = pyqtSignal()
 
-    def __init__(self, ctx: AppContext, *, permissions: MacPermissions, warmup: WarmupScheduler,
-                 output: TextOutput, pipeline: TranscriptionPipeline, sounds: SoundPlayer,
-                 open_settings: Callable[[], None], palette_anchor: Callable[[], Optional[QPoint]]) -> None:
+    def __init__(
+        self,
+        ctx: AppContext,
+        *,
+        permissions: MacPermissions,
+        warmup: WarmupScheduler,
+        output: TextOutput,
+        pipeline: TranscriptionPipeline,
+        sounds: SoundPlayer,
+        open_settings: Callable[[], None],
+        palette_anchor: Callable[[], Optional[QPoint]],
+    ) -> None:
         """``palette_anchor`` returns the tray icon position the prompt palette is placed next to."""
         super().__init__()
         self._ctx = ctx
@@ -115,18 +126,24 @@ class RecordingController(QObject):
         self._wave_levels: deque[float] = deque(maxlen=256)
         self._mac_device_name = ""
         self.last_activity_ts = time.monotonic()
-        self.microphone = MicrophoneInput(lambda: self._config, UPLOAD_SAMPLERATE, CHUNK_SIZE,
-                                          self._notify_input_device_fallback)
-        self.hot_mic = HotMicCapture(self.microphone, idle_expired=self._hot_mic_idle_expired,
-                                     on_block=self._update_latest_audio_level,
-                                     on_recording_audio=self._report_recording_audio,
-                                     on_failure=self._on_capture_open_failed)
-        self.on_demand = OnDemandCapture(self.microphone, on_block=self._update_latest_audio_level,
-                                         on_failure=self._on_capture_open_failed,
-                                         on_recording_audio=self._report_recording_audio)
+        self.microphone = MicrophoneInput(lambda: self._config, UPLOAD_SAMPLERATE, CHUNK_SIZE, self._notify_input_device_fallback)
+        self.hot_mic = HotMicCapture(
+            self.microphone,
+            idle_expired=self._hot_mic_idle_expired,
+            on_block=self._update_latest_audio_level,
+            on_recording_audio=self._report_recording_audio,
+            on_failure=self._on_capture_open_failed,
+        )
+        self.on_demand = OnDemandCapture(
+            self.microphone,
+            on_block=self._update_latest_audio_level,
+            on_failure=self._on_capture_open_failed,
+            on_recording_audio=self._report_recording_audio,
+        )
         self.mac_recorder = macos_recorder.MacRecorder()
         #: The PyAudio capture of the running take, fixed at its start: a settings change mid-take
         #: must not route its stop to the other capture.
+        self._selection_context = ""
         self._capture: Optional[Union[HotMicCapture, OnDemandCapture]] = None
         #: Saved settings that change the capture wait for the end of the running take.
         self._capture_settings_pending = False
@@ -183,8 +200,10 @@ class RecordingController(QObject):
         take so far is discarded, like the restart button does.
         """
         self._stop_mic_scout()
-        logging.info(f"Input device switch requested: {name or 'System Default'!r} "
-                     f"(recording={self.is_recording}, was {self.microphone.device_name!r}).")
+        logging.info(
+            f"Input device switch requested: {name or 'System Default'!r} "
+            f"(recording={self.is_recording}, was {self.microphone.device_name!r})."
+        )
         self._config["input_device_name"] = name
         self._ctx.save_config()
         if not self.is_recording or self.mac_recorder.active:
@@ -264,12 +283,19 @@ class RecordingController(QObject):
     def _start_mic_scout(self, take: int) -> None:
         """Watch this take for a silent default microphone, until one was heard for the first time."""
         configured = str(self._config.get("input_device_name", "") or "").strip()
-        if (not is_WINDOWS or self.mac_recorder.active or configured or self._mic_scout is not None
-                or self._config.get("microphone_signal_confirmed")):
+        if (
+            not is_WINDOWS
+            or self.mac_recorder.active
+            or configured
+            or self._mic_scout is not None
+            or self._config.get("microphone_signal_confirmed")
+        ):
             return
         self._mic_scout = MicrophoneScout(
-            self.microphone, on_heard=self._mic_scout_heard.emit,
-            on_found=lambda device: self._mic_scout_found.emit(take, device.name, device.label))
+            self.microphone,
+            on_heard=self._mic_scout_heard.emit,
+            on_found=lambda device: self._mic_scout_found.emit(take, device.name, device.label),
+        )
         self._mic_scout.start()
 
     def _stop_mic_scout(self) -> None:
@@ -328,6 +354,11 @@ class RecordingController(QObject):
         if self.is_recording and not self.mac_recorder.active:
             # Join the take's reader first: PortAudio must not be terminated under its read.
             self.active_capture().cancel_recording()
+        self.is_recording = False
+        self.is_paused = False
+        self.push_to_talk_active = False
+        self._feedback_pending = False
+        self._end_take_capture()
         self.stop_background_capture()
         if self.mac_recorder.active:
             self.mac_recorder.stop(discard=True)
@@ -371,10 +402,7 @@ class RecordingController(QObject):
             self.microphone.close()
         if reader_running and self.keep_mic_hot():
             self.start_background_capture()
-        logging.info(
-            "Input device set to "
-            f"{self._config.get('input_device_name') or 'System Default'!r}; capture stream reset."
-        )
+        logging.info(f"Input device set to {self._config.get('input_device_name') or 'System Default'!r}; capture stream reset.")
 
     # --- Lifecycle -----------------------------------------------------------------------
     def toggle(self, *, detected_ns: Optional[int] = None) -> None:
@@ -408,7 +436,7 @@ class RecordingController(QObject):
             timing.finish("not_configured")
             return
 
-        self._permissions.warn('microphone')
+        self._permissions.warn("microphone")
         self._warmup.schedule(activate=True)
         timing.mark("start_checks_end")
         self._start_timing = timing
@@ -447,7 +475,7 @@ class RecordingController(QObject):
         with timing.span("selection_context"):
             self._capture_selection_context()
         with timing.span("start_sound"):
-            self._sounds.play('sound_start.wav')
+            self._sounds.play("sound_start.wav")
         timing.mark("start_handler_end")
         if self.mac_recorder.active:
             # AVAudioRecorder.record() only returns success once the input is recording.
@@ -456,9 +484,12 @@ class RecordingController(QObject):
         else:
             take = self._take
             QTimer.singleShot(MIC_SIGNAL_GRACE_MS, lambda: self._on_no_recording_audio_yet(take))
-        logging.info("Recording started (op=%s, capture=%s, stream_was_open=%s).", timing.operation_id,
-                     "hot_mic" if hot else "macos" if self.mac_recorder.active else "on_demand",
-                     stream_was_open)
+        logging.info(
+            "Recording started (op=%s, capture=%s, stream_was_open=%s).",
+            timing.operation_id,
+            "hot_mic" if hot else "macos" if self.mac_recorder.active else "on_demand",
+            stream_was_open,
+        )
 
     def _on_recording_audio(self, take: int) -> None:
         """The microphone delivers audio for this take: show the recording feedback now."""
@@ -535,16 +566,22 @@ class RecordingController(QObject):
 
     def _capture_selection_context(self) -> None:
         """Remember selected text as rephrasing context, after the mic is already hot."""
-        self._pipeline.selection_context = ""
+        self._selection_context = ""
         if not instruction_entry(self._config.get("post_rephrasing_entries", []))["use_selection_context"]:
             return
         if is_console_foreground_window():
             logging.info("Skipping selection-context capture in console-like foreground window.")
             return
-        context_text = self._output.get_selected_text()
-        if context_text:
-            self._pipeline.selection_context = context_text
-            logging.info(f"Captured context for rephrasing: {redact_for_log(context_text)}")
+        take = self._take
+
+        def active() -> bool:
+            return self.is_recording and self._take == take
+
+        def captured(text: str) -> None:
+            if active():
+                self._selection_context = text
+
+        self._output.get_selected_text(captured, valid=active)
 
     def _stop(self, timing: OperationTiming) -> None:
         """Stop capturing (retaining the in-flight block) and hand the audio to transcription."""
@@ -558,6 +595,7 @@ class RecordingController(QObject):
         if not self.mac_recorder.active:
             collect = self.active_capture().stop_recording(timing)
         recording_prompt, use_auto_prompt = self.current_prompt, self.use_auto_prompt
+        selection, self._selection_context = self._selection_context, ""
         instruction_selected = self.current_prompt_is_instruction
         self._reset_prompt_choice()
         self._close_prompt_palette()
@@ -569,13 +607,76 @@ class RecordingController(QObject):
         self._end_take_capture()
         timing.mark("recording_stopped")
         logging.info("Recording stopped. Processing audio.")
-        self._sounds.play('sound_end.wav')
-        if recorded_file_path:
-            self._process_recorded_file(recorded_file_path, recording_prompt, use_auto_prompt,
-                                        instruction_selected, timing)
-        else:
-            self._finish(b"".join(frames), self.microphone.samplerate, self._ctx.recordings.new_path(),
-                         recording_prompt, use_auto_prompt, instruction_selected, timing)
+        self._sounds.play("sound_end.wav")
+        filepath = recorded_file_path or self._ctx.recordings.new_path()
+        config = deepcopy(self._config)
+        rules = self._pipeline.replacement_rules
+        rate = self.microphone.samplerate
+        minimum = self._min_recording_seconds()
+        gain = self._gain_db()
+        store = self._ctx.recordings
+        store.retain(filepath)
+
+        def prepare() -> str:
+            """Only immutable capture data and snapshotted settings cross the thread boundary."""
+            timing.mark("audio_prepare_start")
+            if recorded_file_path:
+                with wave.open(filepath, "rb") as wav:
+                    if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
+                        return "audio_read_failed"
+                    samplerate = wav.getframerate()
+                    raw = wav.readframes(wav.getnframes())
+            else:
+                samplerate = rate
+                raw = b"".join(frames)
+            if not raw:
+                return "no_audio"
+            if dsp.duration_seconds(raw, samplerate or UPLOAD_SAMPLERATE) < minimum:
+                return "too_short"
+            if not dsp.peak(raw):
+                return "silence"
+            audio, hz = dsp.prepare_for_upload(raw, samplerate, UPLOAD_SAMPLERATE, gain, bool(config.get("gain_normalize")))
+            timing.mark("audio_prepare_end")
+            with timing.span("file_write"):
+                temporary = filepath + ".part"
+                try:
+                    dsp.write_wav(temporary, audio, hz)
+                    os.replace(temporary, filepath)
+                finally:
+                    if os.path.exists(temporary):
+                        os.remove(temporary)
+            return "ok"
+
+        def prepared(outcome: Optional[str]) -> None:
+            try:
+                if self._pipeline.closing:
+                    timing.finish("cancelled")
+                    return
+                if outcome != "ok":
+                    messages = {
+                        "no_audio": "no_audio_captured_message",
+                        "silence": "no_microphone_signal_message",
+                        "too_short": "recording_too_short_message",
+                    }
+                    self._notifier.show(self._ctx.tr(messages.get(outcome or "", "save_audio_failed_message")), BALLOON_INFO_MS)
+                    timing.finish(outcome or "save_failed")
+                    return
+                self._ctx.prune_recordings()
+                self._pipeline.start(
+                    filepath,
+                    transformation_prompt=recording_prompt,
+                    use_auto_prompt=use_auto_prompt,
+                    instruction_selected=instruction_selected,
+                    timing=timing,
+                    selection_context=selection,
+                    snapshot=config,
+                    rules=rules,
+                )
+                self._ctx.files_changed.emit()
+            finally:
+                store.release(filepath)
+
+        self._pipeline.workers.submit(prepare, prepared)
 
     def cancel(self) -> None:
         """Stops the current recording without processing it and without the stop sound."""
@@ -622,73 +723,6 @@ class RecordingController(QObject):
             logging.warning(f"Invalid gain_db value {self._config.get('gain_db')!r}; defaulting to 0.0 dB.")
             return 0.0
 
-    def _finish(self, raw_audio: bytes, samplerate: int, filepath: str,
-                transformation_prompt: Optional[str], use_auto_prompt: bool, instruction_selected: bool,
-                timing: OperationTiming) -> None:
-        """Validate captured PCM, write it as the retained WAV and start transcription."""
-        timing.mark("audio_prepare_start")
-        if not raw_audio:
-            logging.warning("No audio data was recorded.")
-            self._notifier.show(self._ctx.tr("no_audio_captured_message"), BALLOON_SHORT_MS)
-            timing.finish("no_audio")
-            return
-        min_seconds = self._min_recording_seconds()
-        duration = dsp.duration_seconds(raw_audio, samplerate or UPLOAD_SAMPLERATE)
-        if min_seconds > 0 and duration < min_seconds:
-            # Treat it as a cancel so the user can abort by tapping again, without a billable request.
-            logging.info(f"Recording {duration:.2f}s is shorter than the {min_seconds:.2f}s minimum; "
-                         "discarding without transcription.")
-            self._notifier.show(self._ctx.tr("recording_too_short_message"), BALLOON_SHORT_MS)
-            timing.finish("too_short")
-            return
-        if dsp.peak(raw_audio) == 0:
-            logging.warning(f"Recorded audio contained only silence (device='{self._input_source_name()}', "
-                            f"rate={samplerate} Hz).")
-            self._notifier.show(self._ctx.tr("no_microphone_signal_message"), BALLOON_INFO_MS)
-            timing.finish("silence")
-            return
-        audio_bytes, output_samplerate = dsp.prepare_for_upload(raw_audio, samplerate, UPLOAD_SAMPLERATE,
-                                                                self._gain_db(),
-                                                                bool(self._config.get("gain_normalize", False)))
-        timing.mark("audio_prepare_end")
-        try:
-            with timing.span("file_write"):
-                dsp.write_wav(filepath, audio_bytes, output_samplerate)
-        except Exception as e:
-            logging.error(f"Failed to write WAV file: {e}")
-            self._notifier.show(self._ctx.tr("save_audio_failed_message"), BALLOON_ERROR_MS)
-            timing.finish("save_failed")
-            return
-        logging.info(f"Recording saved to: {filepath}")
-        self._ctx.prune_recordings()
-        self._pipeline.start(filepath, transformation_prompt=transformation_prompt,
-                             use_auto_prompt=use_auto_prompt, instruction_selected=instruction_selected,
-                             timing=timing)
-        # Menus re-check file availability once the request is already on its way.
-        self._ctx.files_changed.emit()
-
-    def _input_source_name(self) -> str:
-        """Name of the device that produced the last recording, for diagnostics."""
-        return macos_recorder.DEVICE_NAME if macos_recorder.available() else self.microphone.device_name
-
-    def _process_recorded_file(self, filepath: str, transformation_prompt: Optional[str],
-                               use_auto_prompt: bool, instruction_selected: bool, timing: OperationTiming) -> None:
-        """Process a recorder-produced WAV file in place and start transcription."""
-        try:
-            with wave.open(filepath, 'rb') as wf:
-                channels, sampwidth = wf.getnchannels(), wf.getsampwidth()
-                samplerate = wf.getframerate()
-                raw_audio = wf.readframes(wf.getnframes())
-        except Exception as e:
-            logging.error(f"Failed to read recorded audio file '{filepath}': {e}")
-            self._notifier.show(self._ctx.tr("save_audio_failed_message"), BALLOON_ERROR_MS)
-            timing.finish("audio_read_failed")
-            return
-        if channels != 1 or sampwidth != 2:
-            logging.warning(f"macOS: unexpected native recorder format (channels={channels}, sampwidth={sampwidth}).")
-        self._finish(raw_audio, samplerate, filepath, transformation_prompt, use_auto_prompt,
-                     instruction_selected, timing)
-
     # --- Recording feedback and prompt palette ---------------------------------------------
     def _show_feedback(self) -> None:
         """Show the recording palette; its prompts only when a rephrasing request can be sent."""
@@ -721,24 +755,32 @@ class RecordingController(QObject):
             on_device_selected=None if self.mac_recorder.active else self.switch_input_device,
             language_switch=self._language_switch(),
             texts=RecordingPaletteTexts(
-                status_text=tr("recording_running_message"), none_text=tr("recording_prompt_none"),
-                paused_text=tr("recording_paused_message"), cancel_tooltip=tr("recording_cancel_tooltip"),
-                restart_tooltip=tr("recording_restart_tooltip"), move_tooltip=tr("recording_move_tooltip"),
-                pause_tooltip=tr("recording_pause_tooltip"), resume_tooltip=tr("recording_resume_tooltip"),
+                status_text=tr("recording_running_message"),
+                none_text=tr("recording_prompt_none"),
+                paused_text=tr("recording_paused_message"),
+                cancel_tooltip=tr("recording_cancel_tooltip"),
+                restart_tooltip=tr("recording_restart_tooltip"),
+                move_tooltip=tr("recording_move_tooltip"),
+                pause_tooltip=tr("recording_pause_tooltip"),
+                resume_tooltip=tr("recording_resume_tooltip"),
                 device_tooltip=tr("recording_device_tooltip"),
                 # Kept as a template: the palette fills in each prompt's caption.
                 prompt_tooltip=tr("recording_prompt_tooltip"),
-                instruction_tooltip=tr("recording_instruction_tooltip")),
+                instruction_tooltip=tr("recording_instruction_tooltip"),
+            ),
         )
         overlay = RecordingPromptOverlay._instance
         if overlay is not None:
             overlay.set_configured_device(self._config.get("input_device_name", "") or "")
             overlay.setWindowOpacity(overlay_opacity(self._config))
-        logging.info("prompt_palette shown prompts=%d preselected=%s position=%s opacity=%s shown=%s",
-                     len(prompts), next((index + 1 for index, entry in enumerate(prompts) if entry.get("auto_apply")),
-                                        "none"),
-                     "system" if use_system_position else "mouse", self._config.get("recording_overlay_opacity", 100),
-                     overlay is not None and overlay.isVisible())
+        logging.info(
+            "prompt_palette shown prompts=%d preselected=%s position=%s opacity=%s shown=%s",
+            len(prompts),
+            next((index + 1 for index, entry in enumerate(prompts) if entry.get("auto_apply")), "none"),
+            "system" if use_system_position else "mouse",
+            self._config.get("recording_overlay_opacity", 100),
+            overlay is not None and overlay.isVisible(),
+        )
         # A system-positioned palette can be far away from the user's current work. Keep the
         # original mouse-following recording status as a lightweight local reminder. When the
         # palette itself is mouse-relative, its own status label already provides that feedback.
@@ -755,7 +797,8 @@ class RecordingController(QObject):
         tr = self._ctx.tr
         languages = tuple(
             PaletteLanguage(code, tr("recording_language_auto"), tr("input_language_detect"))
-            if code == DETECT_LANGUAGE else PaletteLanguage(code, code.upper(), language_name(code))
+            if code == DETECT_LANGUAGE
+            else PaletteLanguage(code, code.upper(), language_name(code))
             for code in codes
         )
         return LanguageSwitch(languages, current, self.switch_input_language)
@@ -777,8 +820,11 @@ class RecordingController(QObject):
         self.current_prompt = prompt["text"] if prompt else None
         self.current_prompt_is_instruction = bool(prompt and prompt.get("kind") == INSTRUCTION)
         self.use_auto_prompt = prompt is not None
-        logging.info("prompt_palette selected=%s kind=%s", redact_for_log(prompt.get("caption", "")) if prompt else "none",
-                     prompt.get("kind", "") if prompt else "-")
+        logging.info(
+            "prompt_palette selected=%s kind=%s",
+            redact_for_log(prompt.get("caption", "")) if prompt else "none",
+            prompt.get("kind", "") if prompt else "-",
+        )
         if prompt:
             self._warmup.schedule(activate=True)
 
@@ -795,8 +841,9 @@ class RecordingController(QObject):
     def _close_prompt_palette(self) -> None:
         """Close the recording selector without changing the already selected prompt."""
         if RecordingPromptOverlay._instance is not None:
-            logging.info("prompt_palette closed prompt=%s", "chosen" if self.current_prompt else
-                         "automatic" if self.use_auto_prompt else "none")
+            logging.info(
+                "prompt_palette closed prompt=%s", "chosen" if self.current_prompt else "automatic" if self.use_auto_prompt else "none"
+            )
         RecordingPromptOverlay.close_current()
         mouse_status = self._palette_status
         self._palette_status = None
@@ -807,5 +854,6 @@ class RecordingController(QObject):
 
     def abandon_prompt_selection(self) -> None:
         """Close the selector and discard its choice when no request will use it."""
+        self._selection_context = ""
         self._reset_prompt_choice()
         self._close_prompt_palette()
