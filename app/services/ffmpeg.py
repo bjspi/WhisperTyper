@@ -12,6 +12,7 @@ the file dramatically. The bitrate stays at a comfortable default and is only lo
 configurable floor) when the file would otherwise exceed the upload limit. A file too long for one
 upload even at that floor is split into several uploads, cut at pauses in the speech.
 """
+
 from __future__ import annotations
 
 import logging
@@ -21,6 +22,7 @@ import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import List, Optional, Tuple
 
 from app.core.env import is_WINDOWS
@@ -74,11 +76,13 @@ def resolve_ffmpeg(configured_path: str = "") -> Optional[str]:
             return candidate
         # Fall back to PATH lookup of the configured value as a bare command name.
         from shutil import which
+
         found = which(configured)
         if found:
             return found
 
     from shutil import which
+
     return which("ffmpeg")
 
 
@@ -89,7 +93,12 @@ def probe_version(exe: Optional[str]) -> Optional[str]:
     try:
         result = subprocess.run(
             [exe, "-version"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, **no_window_kwargs(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as e:
         logging.debug(f"ffmpeg version probe failed for {exe!r}: {e}")
@@ -104,6 +113,25 @@ def probe_version(exe: Optional[str]) -> Optional[str]:
     return first_line.strip() or "unknown"
 
 
+@lru_cache(maxsize=256)
+def _measured_duration(exe: str, path: str, size: int, modified_ns: int, max_bytes: int, min_kbps: int) -> float:
+    """Only reuse successful probes for the same file version, executable and limits."""
+    duration = probe_duration(exe, path)
+    if not duration or duration <= 0 or not math.isfinite(duration):
+        raise ValueError("No duration available")
+    return duration
+
+
+def _duration(exe: str, path: str, max_bytes: int, min_kbps: int) -> Optional[float]:
+    try:
+        info = os.stat(path)
+        return _measured_duration(exe, os.path.abspath(path), info.st_size, info.st_mtime_ns, max_bytes, min_kbps)
+    except OSError:
+        return probe_duration(exe, path)
+    except ValueError:
+        return None
+
+
 def probe_duration(exe: str, src_path: str) -> Optional[float]:
     """Return ``src_path``'s duration in seconds, or None if ffmpeg can't report it.
 
@@ -114,7 +142,12 @@ def probe_duration(exe: str, src_path: str) -> Optional[float]:
     try:
         result = subprocess.run(
             [exe, "-i", src_path],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, **no_window_kwargs(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as e:
         logging.debug(f"ffmpeg duration probe failed for {src_path!r}: {e}")
@@ -126,8 +159,10 @@ def probe_duration(exe: str, src_path: str) -> Optional[float]:
     hours, minutes, seconds = int(match.group(1)), int(match.group(2)), float(match.group(3))
     return hours * 3600 + minutes * 60 + seconds
 
-def _encode_audio(exe: str, src_path: str, dst_path: str, bitrate_kbps: int,
-                  start_s: Optional[float] = None, length_s: Optional[float] = None) -> None:
+
+def _encode_audio(
+    exe: str, src_path: str, dst_path: str, bitrate_kbps: int, start_s: Optional[float] = None, length_s: Optional[float] = None
+) -> None:
     """Re-encode ``src_path`` to a mono, 16 kHz MP3 at ``bitrate_kbps`` (dropping any video track).
 
     ``start_s``/``length_s`` encode only that stretch of the source (one part of a split file).
@@ -139,23 +174,33 @@ def _encode_audio(exe: str, src_path: str, dst_path: str, bitrate_kbps: int,
     if start_s is not None and length_s is not None:
         excerpt = ["-ss", f"{start_s:.3f}", "-t", f"{length_s:.3f}"]
     cmd: List[str] = [
-        exe, "-y",                          # overwrite the temp file we just created
-        *excerpt,                           # before -i: seek in the input instead of decoding up to it
-        "-i", src_path,
-        "-vn",                              # drop any video stream
-        "-ac", "1",                         # downmix to mono (Whisper works in mono)
-        "-ar", str(_TARGET_SAMPLE_RATE),    # 16 kHz — Whisper's internal rate
-        "-acodec", "libmp3lame",
-        "-b:a", f"{bitrate_kbps}k",
+        exe,
+        "-y",  # overwrite the temp file we just created
+        *excerpt,  # before -i: seek in the input instead of decoding up to it
+        "-i",
+        src_path,
+        "-vn",  # drop any video stream
+        "-ac",
+        "1",  # downmix to mono (Whisper works in mono)
+        "-ar",
+        str(_TARGET_SAMPLE_RATE),  # 16 kHz — Whisper's internal rate
+        "-acodec",
+        "libmp3lame",
+        "-b:a",
+        f"{bitrate_kbps}k",
         dst_path,
     ]
     logging.info(
-        f"Encoding audio via ffmpeg: {os.path.basename(src_path)} -> "
-        f"{os.path.basename(dst_path)} (mono 16 kHz {bitrate_kbps} kbps)"
+        f"Encoding audio via ffmpeg: {os.path.basename(src_path)} -> {os.path.basename(dst_path)} (mono 16 kHz {bitrate_kbps} kbps)"
     )
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=_FFMPEG_TIMEOUT_S,
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_FFMPEG_TIMEOUT_S,
             **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as e:
@@ -169,8 +214,9 @@ def _encode_audio(exe: str, src_path: str, dst_path: str, bitrate_kbps: int,
         raise RuntimeError("ffmpeg produced no audio output (the file may have no audio track).")
 
 
-def _encode_to_temp(exe: str, src_path: str, bitrate_kbps: float, max_bytes: int,
-                    start_s: Optional[float] = None, length_s: Optional[float] = None) -> str:
+def _encode_to_temp(
+    exe: str, src_path: str, bitrate_kbps: float, max_bytes: int, start_s: Optional[float] = None, length_s: Optional[float] = None
+) -> str:
     """Encode (a stretch of) ``src_path`` into a temp MP3 the caller must delete; it must fit ``max_bytes``.
 
     Raises:
@@ -264,7 +310,7 @@ def prepare_upload(
             f"ffmpeg is available to compress it. Set an ffmpeg path in settings or use a smaller file."
         )
 
-    duration = probe_duration(exe, src_path)
+    duration = _duration(exe, src_path, max_bytes, min_bitrate_kbps)
     if duration and duration > 0:
         bitrate_kbps = min(default_bitrate_kbps, _fitting_kbps(max_bytes, duration))
         if bitrate_kbps < min_bitrate_kbps:
@@ -297,8 +343,7 @@ def upload_parts_for(duration_s: float, max_bytes: int, min_bitrate_kbps: int) -
     return math.ceil(duration_s / (max_part_seconds(max_bytes, min_bitrate_kbps) * _PART_FILL))
 
 
-def upload_parts(exe: Optional[str], src_path: str, *, transcode_source: bool, max_bytes: int,
-                 min_bitrate_kbps: int) -> int:
+def upload_parts(exe: Optional[str], src_path: str, *, transcode_source: bool, max_bytes: int, min_bitrate_kbps: int) -> int:
     """How many uploads the picked file takes (see ``upload_parts_for``).
 
     Only files that are re-encoded anyway (``transcode_source``) or exceed ``max_bytes`` are
@@ -308,7 +353,7 @@ def upload_parts(exe: Optional[str], src_path: str, *, transcode_source: bool, m
     size = _size(src_path)
     if not exe or (not transcode_source and (size is None or size <= max_bytes)):
         return 1
-    duration = probe_duration(exe, src_path)
+    duration = _duration(exe, src_path, max_bytes, min_bitrate_kbps)
     if not duration:
         return 1
     return upload_parts_for(duration, max_bytes, min_bitrate_kbps)
@@ -334,16 +379,33 @@ class Pause:
 
 def detect_pauses(exe: str, src_path: str) -> List[Pause]:
     """The pauses in ``src_path``'s speech (ffmpeg's ``silencedetect``); none when the scan fails."""
-    cmd = [exe, "-hide_banner", "-nostats", "-i", src_path, "-vn", "-ac", "1",
-           "-af", f"silencedetect=noise={_PAUSE_NOISE_DB}dB:d={_PAUSE_MIN_S}", "-f", "null", "-"]
+    cmd = [
+        exe,
+        "-hide_banner",
+        "-nostats",
+        "-i",
+        src_path,
+        "-vn",
+        "-ac",
+        "1",
+        "-af",
+        f"silencedetect=noise={_PAUSE_NOISE_DB}dB:d={_PAUSE_MIN_S}",
+        "-f",
+        "null",
+        "-",
+    ]
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=_FFMPEG_TIMEOUT_S,
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_FFMPEG_TIMEOUT_S,
             **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as e:
-        logging.warning("ffmpeg pause scan failed for %s, cutting at even positions: %s",
-                        os.path.basename(src_path), e)
+        logging.warning("ffmpeg pause scan failed for %s, cutting at even positions: %s", os.path.basename(src_path), e)
         return []
     return parse_pauses(result.stderr or "")
 
@@ -375,8 +437,7 @@ def plan_cuts(duration_s: float, parts: int, pauses: List[Pause], max_part_s: fl
     start = 0.0
     for remaining in range(parts, 1, -1):
         target = start + (duration_s - start) / remaining
-        nearby = [pause for pause in pauses
-                  if abs(pause.middle - target) <= window and start < pause.middle <= start + max_part_s]
+        nearby = [pause for pause in pauses if abs(pause.middle - target) <= window and start < pause.middle <= start + max_part_s]
         cut = max(nearby, key=lambda pause: pause.length).middle if nearby else target
         cuts.append(cut)
         start = cut
@@ -401,13 +462,18 @@ def split_upload(
         AudioTooLargeError: A part is still above ``max_bytes``.
         RuntimeError: If ffmpeg cannot tell the duration or fails while encoding.
     """
-    duration = probe_duration(exe, src_path)
+    duration = _duration(exe, src_path, max_bytes, min_bitrate_kbps)
     if not duration:
         raise RuntimeError("ffmpeg could not read the length of the audio, so it cannot be split into parts.")
     cuts = plan_cuts(duration, parts, detect_pauses(exe, src_path), max_part_seconds(max_bytes, min_bitrate_kbps))
     bounds = list(zip([0.0, *cuts], [*cuts, duration]))
-    logging.info("Splitting %s (%.0f s) into %d parts at %s s", os.path.basename(src_path), duration,
-                 len(bounds), ", ".join(f"{cut:.1f}" for cut in cuts))
+    logging.info(
+        "Splitting %s (%.0f s) into %d parts at %s s",
+        os.path.basename(src_path),
+        duration,
+        len(bounds),
+        ", ".join(f"{cut:.1f}" for cut in cuts),
+    )
     paths: List[str] = []
     try:
         for start, end in bounds:
