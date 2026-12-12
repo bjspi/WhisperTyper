@@ -52,9 +52,10 @@ therefore delay exit. Recording, clipboard and restart tests cover the lifecycle
 - An unrelated key profile edit could stop a prepared recording. A regression test
   verifies that a rename preserves dispatch and revoking a rotating key prevents it.
   The saved WAV remains available from the tray if routing changes during preparation.
-- Windows CI now installs NumPy, FastAPI and psutil for local-engine coverage. The hosted
-  matrix, Linux, macOS, other Python versions, physical audio input, GPU inference,
-  live speech providers and paste into native third-party applications remain unverified.
+- Windows CI now installs NumPy, FastAPI, python-multipart and psutil for local-engine
+  coverage. The hosted lightweight jobs passed on Linux (Python 3.10, 3.12 and 3.13),
+  macOS and Windows (Python 3.12). Physical audio input, GPU inference, live speech
+  providers and paste into native third-party applications remain unverified.
 
 ### Measured stop-to-text latency
 

@@ -69,6 +69,6 @@ jobs:
           python-version: "3.12"
       # Qt-backed tests (clipboard, settings bindings, editors, workers) skip themselves in the
       # lightweight matrix above; this job installs Qt plus the input backends and runs everything.
-      - run: pip install pytest pytest-xdist PyQt6 copykitten pynput pyautogui pyaudio ftfy numpy fastapi psutil "httpx>=0.28" "av>=14" "rich-click>=1.9"
+      - run: pip install pytest pytest-xdist PyQt6 copykitten pynput pyautogui pyaudio ftfy numpy fastapi python-multipart psutil "httpx>=0.28" "av>=14" "rich-click>=1.9"
       # One process per core; each has its own QApplication.
-      - run: pytest -n auto
+      - run: pytest -n auto -rs
