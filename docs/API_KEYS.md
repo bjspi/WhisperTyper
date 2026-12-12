@@ -25,7 +25,10 @@ and **Test connection** in the last row, and a status line in between.
   which returns to the automatic choice. A saved choice that is no longer usable
   (deleted, emptied, or for another provider) falls back to the automatic one.
 - **Custom** shows the **API URL** field and the **Key profile** dropdown with
-  Custom profiles. A key is required. The custom URL is stored separately
+  Custom profiles. Choose a matching profile explicitly or select **No key needed**.
+  Editing the server scheme, hostname or effective port clears a credential selection.
+  A path edit on the same origin preserves the choice. A tray switch uses the saved
+  custom address even when the form contains unsaved edits. The URL is stored separately
   (`transcription_custom_url`, `rephrasing_custom_url`), so switching to OpenAI or
   Groq and back restores it. Entering an official URL in the field switches the
   provider accordingly.
@@ -90,7 +93,10 @@ and only applies to a Groq transcription endpoint. OpenAI and Custom endpoints u
 their key in use.
 
 Microphone/file transcription and manual retries take the next key when their
-worker is constructed. In-flight workers keep their own credential snapshots.
+worker is constructed. Hedges and parallel quality requests choose keys by offset
+from that primary without moving the next primary slot. For two keys, four logical
+requests therefore use A, B, A, B even if all backups stay idle. In-flight workers
+keep their own credential snapshots.
 Changing the key in use or the key pool restarts the cycle at that key.
 Rephrasing prompts and connection tests always use the key shown in their section. Rotation does not add automatic retries or failure-based key
 switching. All configured Groq keys participate when rotation is enabled.

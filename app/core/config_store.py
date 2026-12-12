@@ -4,14 +4,19 @@ Single responsibility: own the on-disk config format and the one-time migrations
 older config files working. No Qt, no app state — the caller passes in a hotkey normalizer
 (so this module stays independent of the hotkey mixin) and receives a plain dict back.
 """
+
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import sys
 import time
+from copy import deepcopy
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from app.audio.aac_encoder import AAC_BITRATES
 from app.core.api_keys import migrate_api_keys, pin_custom_key_choices
 from app.core.constants import (
     CONFIG_SCHEMA_VERSION,
@@ -49,10 +54,44 @@ _REPLACE_ATTEMPTS = 10
 _REPLACE_RETRY_S = 0.1
 
 _EXPECTED_TYPES: Dict[str, Any] = {
-    "prompt": str, "transcription_prompts": dict, "hotkey": str, "post_rephrase_hotkey": str, "ui_language": str,
-    "api_endpoint": str, "rephrasing_api_url": str, "post_rephrasing_entries": list,
-    "config_schema_version": int, "window_width": (int, float), "window_height": (int, float),
+    "input_language": str,
+    "language": str,
+    "transcription_second_pass_prompt": str,
+    "model": str,
+    "prompt": str,
+    "transcription_prompts": dict,
+    "hotkey": str,
+    "post_rephrase_hotkey": str,
+    "ui_language": str,
+    "api_endpoint": str,
+    "rephrasing_api_url": str,
+    "post_rephrasing_entries": list,
+    "config_schema_version": int,
+    "window_width": (int, float),
+    "window_height": (int, float),
 }
+
+
+_REQUEST_RANGES = {
+    "max_upload_mb": (1 / 1048576, (2**63 - 1) / 1048576),
+    "min_audio_bitrate_kbps": (1, 2**31 - 1),
+    "transcription_hedging_wait_s": (0.2, 30),
+    "transcription_second_pass_logprob": (-5, 0),
+    "recording_aac_bitrate_kbps": (min(AAC_BITRATES), max(AAC_BITRATES)),
+    "min_recording_seconds": (0, 10),
+    "transcription_temperature": (0, 1),
+    "rephrasing_temperature": (0, 1),
+    "gain_db": (-sys.float_info.max, sys.float_info.max),
+}
+
+
+def request_number(key: str, value: Any) -> float:
+    """Reject booleans, non-finite numbers and unsafe conversions before arithmetic."""
+    low, high = _REQUEST_RANGES[key]
+    if type(value) in (int, float) and low <= value <= high and math.isfinite(value):
+        if key != "recording_aac_bitrate_kbps" or value in AAC_BITRATES:
+            return float(value)
+    return float(DEFAULT_CONFIG[key])
 
 
 def _first_start_config() -> Dict[str, Any]:
@@ -99,7 +138,7 @@ class ConfigStore:
         try:
             # Match save()'s utf-8 encoding so non-ASCII prompts (e.g. German umlauts) load
             # correctly on platforms whose default encoding is not utf-8.
-            with open(self.config_file, 'r', encoding='utf-8') as f:
+            with open(self.config_file, "r", encoding="utf-8") as f:
                 loaded_config = json.load(f)
         except FileNotFoundError:
             loaded_config = _first_start_config()
@@ -137,7 +176,7 @@ class ConfigStore:
         Unlike ``load`` this neither migrates nor sets an unreadable file aside.
         """
         try:
-            with open(self.config_file, 'r', encoding='utf-8') as f:
+            with open(self.config_file, "r", encoding="utf-8") as f:
                 stored = json.load(f)
         except FileNotFoundError:
             return {}
@@ -162,7 +201,7 @@ class ConfigStore:
             directory = os.path.dirname(self.config_file)
             if directory:
                 os.makedirs(directory, exist_ok=True)
-            with open(tmp_file, 'w', encoding='utf-8') as f:
+            with open(tmp_file, "w", encoding="utf-8") as f:
                 # ensure_ascii=False keeps the file human-readable UTF-8 (ü, é, …) and,
                 # paired with the utf-8 read above, avoids the classic mojibake round-trip.
                 json.dump(config, f, indent=4, ensure_ascii=False)
@@ -195,11 +234,19 @@ class ConfigStore:
 
         # A hand-edited value of the wrong type (e.g. "window_height": "abc") is treated as missing.
         for key, expected in _EXPECTED_TYPES.items():
-            if key in cfg and not isinstance(cfg[key], expected):
-                logging.warning("Config value %s has an unexpected type (%s); using the default.",
-                                key, type(cfg[key]).__name__)
+            if key not in cfg:
+                continue
+            if not isinstance(cfg[key], expected) or key in ("window_height", "window_width") and not (0 < cfg[key] < 2**31):
+                logging.warning("Config value %s has an unexpected type (%s); using the default.", key, type(cfg[key]).__name__)
                 del cfg[key]
                 changed = True
+
+        for name in _REQUEST_RANGES:
+            if name in cfg:
+                value = cfg[name]
+                if type(value) not in (int, float) or request_number(name, value) != value:
+                    cfg[name] = DEFAULT_CONFIG[name]
+                    changed = True
 
         # Migrate old 'language' key to 'input_language'
         if "language" in cfg and "input_language" not in cfg:
@@ -281,7 +328,7 @@ class ConfigStore:
         # Ensure all default keys exist in the loaded config
         for key, default_value in DEFAULT_CONFIG.items():
             if key not in cfg:
-                cfg[key] = default_value
+                cfg[key] = deepcopy(default_value)
                 changed = True
 
         changed = migrate_api_keys(cfg) or changed

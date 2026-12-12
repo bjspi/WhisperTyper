@@ -1,4 +1,5 @@
 """Provider-scoped API key profiles and migration of the former inline credentials."""
+
 from __future__ import annotations
 
 import ipaddress
@@ -122,10 +123,12 @@ def rephrasing_enabled(config: Mapping[str, Any]) -> bool:
 
 def rephrasing_configured(config: Mapping[str, Any]) -> bool:
     """A rephrasing request can be sent: switched on, endpoint, model and a matching selected key (or "no key needed")."""
-    return bool(rephrasing_enabled(config)
-                and str(config.get("rephrasing_api_url", "")).strip()
-                and str(config.get("rephrasing_model", "")).strip()
-                and resolve_key_profile(config, "rephrasing"))
+    return bool(
+        rephrasing_enabled(config)
+        and str(config.get("rephrasing_api_url", "")).strip()
+        and str(config.get("rephrasing_model", "")).strip()
+        and resolve_key_profile(config, "rephrasing")
+    )
 
 
 def resolve_key_profile(config: Mapping[str, Any], task: str) -> dict[str, str] | None:
@@ -141,8 +144,7 @@ def resolve_key_profile(config: Mapping[str, Any], task: str) -> dict[str, str] 
     selected_id = config.get(selection_field, "")
     if provider == LOCAL_PROVIDER or (provider == "custom" and selected_id == NO_KEY_PROFILE_ID):
         return {"id": NO_KEY_PROFILE_ID, "name": "", "provider": provider, "key": ""}
-    usable = [profile for profile in config.get("api_key_profiles", [])
-              if profile["provider"] == provider and _clean_key(profile["key"])]
+    usable = [profile for profile in config.get("api_key_profiles", []) if profile["provider"] == provider and _clean_key(profile["key"])]
     chosen = next((profile for profile in usable if profile["id"] == selected_id), None)
     if chosen is not None or provider == "custom":
         return chosen
@@ -159,8 +161,10 @@ def pin_custom_key_choices(config: dict[str, Any]) -> bool:
     for endpoint_field, selection_field, _legacy in TASK_KEY_FIELDS.values():
         if provider_for_url(str(config.get(endpoint_field, ""))) != "custom" or config.get(selection_field, ""):
             continue
-        first = next((profile for profile in config.get("api_key_profiles", [])
-                      if profile["provider"] == "custom" and _clean_key(profile["key"])), None)
+        first = next(
+            (profile for profile in config.get("api_key_profiles", []) if profile["provider"] == "custom" and _clean_key(profile["key"])),
+            None,
+        )
         if first is not None:
             config[selection_field] = first["id"]
             logging.info("Custom endpoint key pinned to profile %s (%s).", first["id"], selection_field)
@@ -236,6 +240,17 @@ def migrate_api_keys(config: dict[str, Any]) -> bool:
     return changed
 
 
+def groq_rotation_keys(config: Mapping[str, Any]) -> tuple[str, ...]:
+    """Ordered, distinct credentials that a rotated transcription may use."""
+    if not config.get("groq_key_rotation") or provider_for_url(config.get("api_endpoint", "")) != "groq":
+        return ()
+    return tuple(
+        dict.fromkeys(
+            key for profile in config["api_key_profiles"] if profile["provider"] == "groq" and (key := _clean_key(profile["key"]))
+        )
+    )
+
+
 class GroqKeyRotation:
     """Rotate transcription credentials on the GUI thread, before workers receive snapshots."""
 
@@ -251,17 +266,19 @@ class GroqKeyRotation:
         profile = resolve_key_profile(config, "transcription")
         selected = _clean_key(profile["key"]) if profile else ""
         self.last_profile_id = profile["id"] if profile else ""
-        if not selected or not config.get("groq_key_rotation", False) or provider_for_url(config.get("api_endpoint", "")) != "groq":
+        keys = groq_rotation_keys(config) if selected else ()
+        if not keys:
             self._pool = ()
             return selected
-        keys = tuple(dict.fromkeys(
-            key for profile in config["api_key_profiles"]
-            if profile["provider"] == "groq" and (key := _clean_key(profile["key"]))
-        ))
         if keys != self._pool or selected != self._selected:
             self._pool, self._selected, self._next = keys, selected, keys.index(selected)
         key = keys[self._next]
-        self.last_profile_id = next(profile["id"] for profile in config["api_key_profiles"]
-                                    if profile["provider"] == "groq" and _clean_key(profile["key"]) == key)
+        self.last_profile_id = next(
+            profile["id"] for profile in config["api_key_profiles"] if profile["provider"] == "groq" and _clean_key(profile["key"]) == key
+        )
         self._next = (self._next + 1) % len(keys)
         return key
+
+    def backup(self, primary: str, offset: int = 1) -> str:
+        """Reserve no slot. Offsets count from the most recent primary."""
+        return self._pool[(self._next - 1 + offset) % len(self._pool)] if self._pool else primary

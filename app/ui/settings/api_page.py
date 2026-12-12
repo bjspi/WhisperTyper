@@ -4,10 +4,12 @@ Both groups have the same controls. OpenAI and Groq use their official URL and, 
 user picks another one, the provider's first usable key from the API Keys tab; only a custom
 provider shows the URL field and the key selector.
 """
+
 from __future__ import annotations
 
 import logging
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from urllib.parse import urlsplit
 
 from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import QComboBox, QLabel, QLineEdit, QPushButton, QWidget
@@ -48,6 +50,18 @@ from app.ui.theme import set_style_state
 API_TASKS = ("transcription", "rephrasing")
 
 
+def _origin(url: str) -> str:
+    """Compare custom credentials by scheme, host and effective port."""
+    try:
+        parts = urlsplit(url.strip())
+        if parts.hostname and parts.scheme in ("https", "http"):
+            port = parts.port if parts.port is not None else (443 if parts.scheme == "https" else 80)
+            return f"{parts.scheme}://[{parts.hostname}]:{port}"
+    except ValueError:
+        pass
+    return ""
+
+
 def provider_label(tr: Callable[[str], str], provider: str) -> str:
     """Display name of a provider; only the generic 'Custom', 'Local' and 'Off' entries are translated."""
     if provider == LOCAL_PROVIDER:
@@ -84,11 +98,9 @@ class ApiPage(SettingsWindowBase):
         self._key_choice_open: Dict[str, bool] = {}
         # "Local" (transcription only): the engine's status takes the key's place, with a link to its page.
         self.transcription_local_setup_button = QPushButton(self)
-        self.transcription_local_setup_button.clicked.connect(
-            lambda _checked=False: self.tabs.setCurrentWidget(self._local_engine_tab))
+        self.transcription_local_setup_button.clicked.connect(lambda _checked=False: self.tabs.setCurrentWidget(self._local_engine_tab))
         status_row = self.transcription_key_status_row
-        status_row.insertWidget(status_row.indexOf(self.test_transcription_api_button),
-                                self.transcription_local_setup_button)
+        status_row.insertWidget(status_row.indexOf(self.test_transcription_api_button), self.transcription_local_setup_button)
         for task in API_TASKS:
             widgets = self._task_widgets(task)
             provider = provider_for_url(widgets.endpoint.text())
@@ -96,8 +108,9 @@ class ApiPage(SettingsWindowBase):
                 widgets.provider.addItem(self._provider_label(provider_id), provider_id)
             switched_off = task == "rephrasing" and not rephrasing_enabled(self.config)
             widgets.provider.setCurrentIndex(widgets.provider.findData(REPHRASING_OFF if switched_off else provider))
-            self._custom_urls[task] = (self.config.get(TASK_CUSTOM_URL_FIELDS[task], "")
-                                       or (widgets.endpoint.text() if provider == "custom" else ""))
+            self._custom_urls[task] = self.config.get(TASK_CUSTOM_URL_FIELDS[task], "") or (
+                widgets.endpoint.text() if provider == "custom" else ""
+            )
             # The selector opens on demand; the status line names the key in use either way.
             self._key_choice_open[task] = False
             for button in (widgets.key_choose, widgets.key_add, self.transcription_local_setup_button):
@@ -119,16 +132,32 @@ class ApiPage(SettingsWindowBase):
     def _task_widgets(self, task: str) -> _TaskWidgets:
         """The controls of one API task (transcription or rephrasing)."""
         if task == "transcription":
-            return _TaskWidgets(self.api_endpoint_label, self.api_endpoint_input, self.transcription_provider_selector,
-                                self.api_key_label, self.transcription_key_profile_selector,
-                                self.transcription_key_status_label, self.transcription_key_choose_button,
-                                self.transcription_key_add_button, self.model_dropdown,
-                                TRANSCRIPTION_MODEL_OPTIONS, "model")
-        return _TaskWidgets(self.rephrasing_api_url_label, self.rephrasing_api_url_input, self.rephrasing_provider_selector,
-                            self.rephrasing_api_key_label, self.rephrasing_key_profile_selector,
-                            self.rephrasing_key_status_label, self.rephrasing_key_choose_button,
-                            self.rephrasing_key_add_button, self.rephrasing_model_input,
-                            REPHRASING_MODEL_OPTIONS, "rephrasing_model")
+            return _TaskWidgets(
+                self.api_endpoint_label,
+                self.api_endpoint_input,
+                self.transcription_provider_selector,
+                self.api_key_label,
+                self.transcription_key_profile_selector,
+                self.transcription_key_status_label,
+                self.transcription_key_choose_button,
+                self.transcription_key_add_button,
+                self.model_dropdown,
+                TRANSCRIPTION_MODEL_OPTIONS,
+                "model",
+            )
+        return _TaskWidgets(
+            self.rephrasing_api_url_label,
+            self.rephrasing_api_url_input,
+            self.rephrasing_provider_selector,
+            self.rephrasing_api_key_label,
+            self.rephrasing_key_profile_selector,
+            self.rephrasing_key_status_label,
+            self.rephrasing_key_choose_button,
+            self.rephrasing_key_add_button,
+            self.rephrasing_model_input,
+            REPHRASING_MODEL_OPTIONS,
+            "rephrasing_model",
+        )
 
     @staticmethod
     def _selectable_providers(task: str) -> Tuple[str, ...]:
@@ -179,6 +208,12 @@ class ApiPage(SettingsWindowBase):
         (the package installation was declined).
         """
         widgets = self._task_widgets("transcription")
+        if provider == "custom":
+            saved = self.config.get("transcription_custom_url") or self.config["api_endpoint"]
+            if not _origin(saved) or provider_for_url(saved) != "custom":
+                return False
+            self._custom_urls["transcription"] = saved
+            widgets.endpoint.setText(saved)
         widgets.provider.setCurrentIndex(widgets.provider.findData(provider))
         if provider_for_url(widgets.endpoint.text()) != provider:
             return False
@@ -250,12 +285,15 @@ class ApiPage(SettingsWindowBase):
                     widgets.provider.setCurrentIndex(widgets.provider.findData(provider))
             previous_provider = selector.property("key_provider")
             selector.setProperty("key_provider", provider)
-            if previous_provider is not None and previous_provider != provider:
+            origin = _origin(widgets.endpoint.text())
+            previous_origin = selector.property("key_origin")
+            selector.setProperty("key_origin", origin)
+            changed_origin = provider == "custom" and selected_id != NO_KEY_PROFILE_ID and (not origin or origin != previous_origin)
+            if previous_provider is not None and (previous_provider != provider or changed_origin):
                 selected_id = ""
             with QSignalBlocker(selector):
                 selector.clear()
-                selector.addItem(self.translator.tr("api_key_choose" if provider == "custom" else "api_key_automatic"),
-                                 "")
+                selector.addItem(self.translator.tr("api_key_choose" if provider == "custom" else "api_key_automatic"), "")
                 if provider == "custom":
                     selector.addItem(self.translator.tr("api_key_none"), NO_KEY_PROFILE_ID)
                 for profile in profiles:
@@ -288,14 +326,16 @@ class ApiPage(SettingsWindowBase):
         """Show the controls each provider needs, the key in use, and mark incomplete sections."""
         for widget in self._rephrasing_base_controls():
             widget.setVisible(True)
-        show_temperature_support(self.rephrasing_temp_slider, self.rephrasing_temp_label,
-                                 rephrasing_supports_temperature(self.rephrasing_model_input.currentText()),
-                                 self.translator)
+        show_temperature_support(
+            self.rephrasing_temp_slider,
+            self.rephrasing_temp_label,
+            rephrasing_supports_temperature(self.rephrasing_model_input.currentText()),
+            self.translator,
+        )
         form = self._form_api_config()
         for task in API_TASKS:
             self._refresh_key_controls(task, form)
-        local_off = (provider_for_url(form["api_endpoint"]) == LOCAL_PROVIDER
-                     and not self._local_engine_tab.is_enabled())
+        local_off = provider_for_url(form["api_endpoint"]) == LOCAL_PROVIDER and not self._local_engine_tab.is_enabled()
         set_style_state(self.transcription_api_group, "incomplete", not transcription_configured(form) or local_off)
         switched_on = rephrasing_enabled(form)
         rephrasing_incomplete = switched_on and not rephrasing_configured(form)
@@ -306,9 +346,15 @@ class ApiPage(SettingsWindowBase):
 
     def _rephrasing_base_controls(self) -> Tuple[QWidget, ...]:
         """The rephrasing controls every provider shows (the key and URL rows depend on the provider)."""
-        return (self.rephrasing_model_label, self.rephrasing_model_input, self.rephrasing_temp_label_title,
-                self.rephrasing_temp_slider, self.rephrasing_temp_label, self.rephrasing_key_status_label,
-                self.test_rephrasing_api_button)
+        return (
+            self.rephrasing_model_label,
+            self.rephrasing_model_input,
+            self.rephrasing_temp_label_title,
+            self.rephrasing_temp_slider,
+            self.rephrasing_temp_label,
+            self.rephrasing_key_status_label,
+            self.test_rephrasing_api_button,
+        )
 
     def _show_rephrasing_features(self, shown: bool) -> None:
         """Rephrasing switched off leaves only its selector: no details, no Prompts page, no hotkey."""
@@ -321,8 +367,15 @@ class ApiPage(SettingsWindowBase):
         if shown:
             return
         widgets = self._task_widgets("rephrasing")
-        for control in (*self._rephrasing_base_controls(), widgets.endpoint_label, widgets.endpoint, widgets.key_label,
-                        widgets.key_profile, widgets.key_choose, widgets.key_add):
+        for control in (
+            *self._rephrasing_base_controls(),
+            widgets.endpoint_label,
+            widgets.endpoint,
+            widgets.key_label,
+            widgets.key_profile,
+            widgets.key_choose,
+            widgets.key_add,
+        ):
             control.setVisible(False)
 
     def _refresh_key_controls(self, task: str, form: Dict[str, Any]) -> None:
@@ -335,8 +388,13 @@ class ApiPage(SettingsWindowBase):
         widgets.endpoint.setVisible(custom)
         if task == "transcription":
             # The engine runs the model of its own page: no model, temperature or quality fallback here.
-            hidden: Tuple[QWidget, ...] = (self.model_label, self.model_dropdown, self.transcription_temp_label_title,
-                                           self.transcription_temp_slider, self.transcription_temp_label)
+            hidden: Tuple[QWidget, ...] = (
+                self.model_label,
+                self.model_dropdown,
+                self.transcription_temp_label_title,
+                self.transcription_temp_slider,
+                self.transcription_temp_label,
+            )
             for widget in hidden:
                 widget.setVisible(not local)
             self.second_pass_section.setVisible(not local and self._expert_settings_shown())
@@ -346,8 +404,10 @@ class ApiPage(SettingsWindowBase):
                 widget.setVisible(False)
             enabled = self._local_engine_tab.is_enabled()
             widgets.key_status.setText(
-                status_text(self.translator, self.local_engine.status, self.local_engine.devices or []) if enabled
-                else self.translator.tr("local_engine_disabled"))
+                status_text(self.translator, self.local_engine.status, self.local_engine.devices or [])
+                if enabled
+                else self.translator.tr("local_engine_disabled")
+            )
             set_style_state(widgets.key_status, "key_status", "ok" if enabled else "missing")
             return
         show_selector = custom or self._key_choice_open.get(task, False)
@@ -357,15 +417,13 @@ class ApiPage(SettingsWindowBase):
         if profile is not None and profile["id"] == NO_KEY_PROFILE_ID:
             widgets.key_status.setText(self.translator.tr("api_key_status_none"))
         elif profile is not None:
-            widgets.key_status.setText(self.translator.tr(
-                "api_key_status_ok", name=profile["name"], masked=masked_api_key(profile["key"])))
+            widgets.key_status.setText(self.translator.tr("api_key_status_ok", name=profile["name"], masked=masked_api_key(profile["key"])))
         usable = usable_profile_ids(form["api_key_profiles"], provider)
         if profile is None and custom and usable:
             # Keys exist, but a custom server only gets the one chosen for it.
             widgets.key_status.setText(self.translator.tr("api_key_status_choose"))
         elif profile is None:
-            widgets.key_status.setText(self.translator.tr(
-                "api_key_status_missing", provider=self._provider_label(provider)))
+            widgets.key_status.setText(self.translator.tr("api_key_status_missing", provider=self._provider_label(provider)))
         set_style_state(widgets.key_status, "key_status", "ok" if profile is not None else "missing")
         widgets.key_choose.setVisible(not show_selector and len(usable) > 1)
         widgets.key_add.setVisible(profile is None)
@@ -385,8 +443,13 @@ class ApiPage(SettingsWindowBase):
         """Store profiles, key choices, custom URLs and models; False (nothing stored) if a profile lacks a name."""
         profiles = self._api_keys_tab.profiles()
         if any(not profile["name"] for profile in profiles):
-            message_dialog.inform(self, self.translator.tr("tab_api_keys"), self.translator.tr("api_key_name_required"),
-                                  self.translator.tr("ok_button"), message_dialog.WARNING)
+            message_dialog.inform(
+                self,
+                self.translator.tr("tab_api_keys"),
+                self.translator.tr("api_key_name_required"),
+                self.translator.tr("ok_button"),
+                message_dialog.WARNING,
+            )
             self.tabs.setCurrentWidget(self._api_keys_tab)
             return False
         self.config["rephrasing_enabled"] = rephrasing_enabled(self._form_api_config())

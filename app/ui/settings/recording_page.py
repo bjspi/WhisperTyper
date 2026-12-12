@@ -1,7 +1,9 @@
 """Recording controls: push-to-talk (below the recording hotkey), warm microphone, length, format."""
+
 from __future__ import annotations
 
 import logging
+import math
 import threading
 
 from PyQt6.QtCore import QSignalBlocker
@@ -57,8 +59,9 @@ class RecordingPage(SettingsWindowBase):
         # AAC entries are added by _apply_aac_bitrates once the deferred encoder probe finishes;
         # without the optional PyAV package the whole row stays hidden (WAV only).
         self._aac_bitrates_probed = False
-        self._add_row(self.recording_format_label, self.recording_format_selector,
-                      self.recording_bitrate_label, self.recording_bitrate_selector)
+        self._add_row(
+            self.recording_format_label, self.recording_format_selector, self.recording_bitrate_label, self.recording_bitrate_selector
+        )
 
         # Races a second request over a fresh connection when the first one stalls.
         self.transcription_hedging_checkbox = QCheckBox(self)
@@ -89,7 +92,8 @@ class RecordingPage(SettingsWindowBase):
         for caption, code in input_language_items():
             self.recording_palette_languages_selector.add_choice(caption, code)
         self.recording_palette_languages_selector.set_checked_values(
-            palette_languages(self.config["recording_palette_languages"], self._input_language()))
+            palette_languages(self.config["recording_palette_languages"], self._input_language())
+        )
         self.recording_palette_languages_selector.selection_changed.connect(self._update_palette_languages)
         self._update_palette_languages()
 
@@ -129,11 +133,9 @@ class RecordingPage(SettingsWindowBase):
         selected = self._selected_palette_languages(current)
         selector.set_checked_values(selected)
         has_room = len(selected) < MAX_PALETTE_LANGUAGES
-        selector.set_enabled_values({code: code != current and (code in selected or has_room)
-                                     for _caption, code in input_language_items()})
+        selector.set_enabled_values({code: code != current and (code in selected or has_room) for _caption, code in input_language_items()})
         auto = self.translator.tr("recording_language_auto")
-        selector.set_summary([auto if code == DETECT_LANGUAGE else flag_pixmap(code) or code.upper()
-                              for code in selected])
+        selector.set_summary([auto if code == DETECT_LANGUAGE else flag_pixmap(code) or code.upper() for code in selected])
 
     def _update_palette_language_row(self) -> None:
         """Offer the language choice only while the palette switch is on (the row follows the button)."""
@@ -176,8 +178,7 @@ class RecordingPage(SettingsWindowBase):
         With AAC selected, the probe also warms the encoder up, so the first recording does not pay
         for loading the codec libraries.
         """
-        warm_up_bitrate = (int(self.config.get("recording_aac_bitrate_kbps", 64))
-                           if self.config.get("recording_format") == "aac" else None)
+        warm_up_bitrate = int(self.config.get("recording_aac_bitrate_kbps", 64)) if self.config.get("recording_format") == "aac" else None
 
         def probe() -> None:
             try:
@@ -197,10 +198,12 @@ class RecordingPage(SettingsWindowBase):
             self.recording_format_selector.addItem("AAC (M4A)", "aac")
         for bitrate in bitrates:
             self.recording_bitrate_selector.addItem(f"{bitrate} kbit/s", bitrate)
-        self.recording_format_selector.setCurrentIndex(max(0, self.recording_format_selector.findData(
-            self.config.get("recording_format", "wav"))))
-        self.recording_bitrate_selector.setCurrentIndex(max(0, self.recording_bitrate_selector.findData(
-            self.config.get("recording_aac_bitrate_kbps", 64))))
+        self.recording_format_selector.setCurrentIndex(
+            max(0, self.recording_format_selector.findData(self.config.get("recording_format", "wav")))
+        )
+        self.recording_bitrate_selector.setCurrentIndex(
+            max(0, self.recording_bitrate_selector.findData(self.config.get("recording_aac_bitrate_kbps", 64)))
+        )
         self._aac_bitrates_probed = True
         self._update_recording_format_controls()
 
@@ -220,7 +223,10 @@ class RecordingPage(SettingsWindowBase):
         self.config["input_language"] = current
         self.config["recording_palette_languages"] = self._selected_palette_languages(current)
         try:
-            self.config["gain_db"] = float(self.gain_input.text() or 0)
+            gain = float(self.gain_input.text() or 0)
+            if not math.isfinite(gain):
+                raise ValueError
+            self.config["gain_db"] = gain
         except (ValueError, TypeError):
             # Keep the previous gain so an invalid entry never aborts the whole save.
             logging.warning(f"Invalid gain value '{self.gain_input.text()}'; keeping previous gain {self.config.get('gain_db')}.")
