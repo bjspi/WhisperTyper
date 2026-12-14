@@ -9,10 +9,10 @@ import json
 import sys
 from typing import Dict, List
 
-from app.local_engine.availability import display_adapters
+from app.local_engine.availability import NVIDIA_PACKAGES, display_adapters, missing
 
 
-def detect() -> Dict[str, object]:
+def detect(*, bundled: bool = False) -> Dict[str, object]:
     """The usable devices and the errors of backends that could not be checked."""
     devices: List[Dict[str, str]] = []
     errors: Dict[str, str] = {}
@@ -24,13 +24,20 @@ def detect() -> Dict[str, object]:
         import ctranslate2
 
         if ctranslate2.get_cuda_device_count() > 0:
-            nvidia = next((name for name in adapters if "nvidia" in name.lower()), "NVIDIA GPU")
-            devices.append({"id": "cuda", "name": nvidia})
+            # A CUDA driver alone also reports a GPU in a CPU-only bundle.
+            absent = missing(NVIDIA_PACKAGES) if bundled else []
+            if absent:
+                errors["cuda"] = ", ".join(package.module for package in absent)
+            else:
+                nvidia = next((name for name in adapters if "nvidia" in name.lower()), "NVIDIA GPU")
+                devices.append({"id": "cuda", "name": nvidia})
         cpu = True
     except Exception as exc:  # noqa: BLE001 - reported to the settings page
         errors["ctranslate2"] = f"{type(exc).__name__}: {exc}"
         cpu = False
     try:
+        if bundled:
+            import openvino_genai  # noqa: F401 - Core alone cannot run Whisper
         from openvino import Core
 
         core = Core()

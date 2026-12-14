@@ -3,14 +3,13 @@
 The engine runs only while it is enabled and needed: the "Local" provider is selected for
 transcription, or the server for other programs is on. Then it is loaded at startup ("preload")
 or for the first recording ("on demand"), and unloaded after the idle time (never while the
-server is on). The packages are optional: enabling the engine offers to install them.
+server is on). Python installs can add packages on demand. Windows bundles supply a helper.
 """
 from __future__ import annotations
 
 import importlib
 import json
 import logging
-import sys
 import threading
 from typing import Any, Dict, List, Optional
 
@@ -20,18 +19,19 @@ from app.context import AppContext
 from app.core.api_keys import LOCAL_PROVIDER, provider_for_url
 from app.core.constants import APP_DATA_DIR
 from app.core.env import is_MACOS
-from app.local_engine import availability
+from app.local_engine import availability, launch
 from app.local_engine.catalog import (
     AUTO_DEVICE,
     DEFAULT_SERVER_PORT,
+    DEVICES,
     EngineSettings,
     backend_of,
     resolve_device,
     settings_from_config,
 )
+from app.local_engine.launch import EngineCommand
 from app.local_engine.supervisor import (
     OFF,
-    PROJECT_ROOT,
     READY,
     EngineStatus,
     Supervisor,
@@ -43,7 +43,7 @@ from app.ui.durations import BALLOON_INFO_MS, BALLOON_MAX_MS, BALLOON_NOTICE_MS
 
 #: So much of the end of a background install's output goes to the log.
 _SETUP_LOG_CHARS = 4000
-#: The engine cannot run: packages missing, no usable device, or a frozen (PyInstaller) build.
+#: The engine cannot run with the current installation or device.
 UNAVAILABLE = "unavailable"
 #: The local engine is offered on Windows and Linux. On macOS it is switched off entirely (no page,
 #: no "Local" provider, no tray menu): its GPU backends (CUDA, Intel OpenVINO) do not exist there,
@@ -110,8 +110,21 @@ class LocalEngineController(QObject):
 
     @staticmethod
     def supported() -> bool:
-        """Not on macOS, and not in a frozen build (the engine runs as ``python -m``)."""
-        return LOCAL_ENGINE_SUPPORTED and not getattr(sys, "frozen", False)
+        """Whether the app can start device detection. Only the helper can check its own packages."""
+        return not LocalEngineController.support_problem()
+
+    @staticmethod
+    def support_problem() -> str:
+        """Explain why there is no way to launch the engine on this installation."""
+        if not LOCAL_ENGINE_SUPPORTED or (launch.frozen() and not launch.is_WINDOWS):
+            return "local_engine_unsupported"
+        if launch.frozen() and not launch.helper_path().is_file():
+            return "local_engine_helper_missing"
+        return ""
+
+    def helper_error(self) -> str:
+        """A failed helper or required import prevents startup. Optional GPU errors do not."""
+        return self.device_errors.get("engine") or self.device_errors.get("detection", "")
 
     def device(self) -> Optional[str]:
         """The concrete device for the configured choice (None while "auto" waits for the detection)."""
@@ -156,8 +169,14 @@ class LocalEngineController(QObject):
 
     def unavailable_reason(self) -> str:
         """Translation key of why the engine cannot run, or "" when it can."""
-        if not self.supported():
-            return "local_engine_unsupported"
+        if problem := self.support_problem():
+            return problem
+        if launch.frozen():
+            if self.helper_error():
+                return "local_engine_helper_failed"
+            if self.devices is not None and self.device() not in [device["id"] for device in self.devices]:
+                return "local_engine_no_device"
+            return ""
         if not availability.engine_installed():
             return "local_engine_packages_missing"
         device = self.device()
@@ -212,7 +231,8 @@ class LocalEngineController(QObject):
         self._supervisor.touch()
 
     def _start(self) -> None:
-        if self.device() is None and self.devices is None:
+        # A saved device skips detection in Python installs. Bundles always need the helper's import check.
+        if self.devices is None and (launch.frozen() or self.device() is None):
             self._start_after_detection = True
             self.detect_devices()
             return
@@ -252,6 +272,10 @@ class LocalEngineController(QObject):
         Chosen in the first-start guide, which told the user about the download. A setup that was
         interrupted by quitting stays pending and runs again at the next start.
         """
+        if launch.frozen():
+            self._start_after_detection = True
+            self.detect_devices()
+            return
         requirements = availability.install_packages(availability.display_adapters())
         if not requirements:
             self._finish_setup(installed=True)
@@ -321,45 +345,65 @@ class LocalEngineController(QObject):
         """Ask a helper process which devices the installed backends see (OpenVINO and CUDA stay out of the app)."""
         if self._detector is not None:
             return
-        if not self.supported() or not availability.engine_installed():
+        if not self.supported() or (not launch.frozen() and not availability.engine_installed()):
             self.devices, self.device_errors = [], {}
             self.devices_changed.emit()
             self._detection_finished()
             return
         process = QProcess(self)
-        process.setProgram(installation.console_python())
-        process.setArguments(["-m", "app.local_engine.devices"])
-        process.setWorkingDirectory(PROJECT_ROOT)
-        process.finished.connect(lambda _code, _status: self._on_detected(process))
-        process.errorOccurred.connect(lambda _error: self._on_detected(process))
+        program, *args = EngineCommand.DEVICES.argv()
+        process.setProgram(program)
+        process.setArguments(args)
+        process.setWorkingDirectory(launch.working_directory())
+        process.finished.connect(lambda code, _status: self._on_detected(process, code))
+        process.errorOccurred.connect(lambda _error: self._on_detected(process, -1))
         self._detector = process
         self.detecting = True
         logging.info("local_engine_devices detecting")
         process.start()
         self.devices_changed.emit()  # pages show "detecting…"
 
-    def _on_detected(self, process: QProcess) -> None:
+    def _on_detected(self, process: QProcess, code: int) -> None:
         if self._detector is not process:
             return
         self._detector = None
         self.detecting = False
-        output = bytes(process.readAllStandardOutput().data()).decode("utf-8", "replace").strip()
         try:
-            result = json.loads(output.splitlines()[-1]) if output else {}
-        except (ValueError, IndexError):
-            result = {}
-        self.devices = [device for device in result.get("devices", []) if isinstance(device, dict)]
-        self.device_errors = dict(result.get("errors", {}))
-        if not output:
-            self.device_errors["detection"] = bytes(process.readAllStandardError().data()).decode(
-                "utf-8", "replace").strip()[-500:]
-        logging.info("local_engine_devices %s errors=%s", [d.get("id") for d in self.devices], self.device_errors)
+            if code:
+                raise ValueError(f"{process.errorString()} (exit {code})")
+            self._read_devices(bytes(process.readAllStandardOutput().data()))
+        except ValueError as exc:
+            stderr = bytes(process.readAllStandardError().data()).decode("utf-8", "replace").strip()
+            self.devices, self.device_errors = [], {"detection": stderr[-500:] or str(exc)}
+        logging.info("local_engine_devices %s errors=%s", [d["id"] for d in self.devices or []], self.device_errors)
         process.deleteLater()
         self.devices_changed.emit()
         self._detection_finished()
 
+    def _read_devices(self, output: bytes) -> None:
+        """Use the last line after any native library diagnostics. Reject malformed helper output."""
+        line = output.decode("utf-8", "replace").strip().rsplit("\n", 1)[-1]
+        result = json.loads(line)
+        if not isinstance(result, dict) or not isinstance(result.get("devices"), list):
+            raise ValueError("Invalid device list")
+        errors = result.get("errors", {})
+        if not isinstance(errors, dict):
+            raise ValueError("Invalid device errors")
+        devices = result["devices"]
+        for device in devices:
+            if not isinstance(device, dict) or not isinstance(device.get("id"), str) or not isinstance(device.get("name"), str):
+                raise ValueError("Invalid device entry")
+        self.devices = [device for device in devices if device["id"] in DEVICES]
+        self.device_errors = {key: str(value) for key, value in errors.items()}
+
     def _detection_finished(self) -> None:
         """Start the engine that waited for the device list."""
+        if launch.frozen() and self._config.get("local_engine_setup_pending"):
+            self._config["local_engine_setup_pending"] = False
+            self._ctx.save_config()
+            problem = self.unavailable_reason()
+            self._announce_ready = not problem
+            self._ctx.notifier.show(self._ctx.tr(problem or "local_engine_bundle_model"), BALLOON_NOTICE_MS)
         if self._start_after_detection:
             self._start_after_detection = False
             if self.needed() or self._supervisor.wanted:

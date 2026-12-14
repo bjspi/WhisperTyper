@@ -31,6 +31,7 @@ from app.core.constants import APP_DATA_DIR
 from app.core.hotkeys import pretty_hotkey
 from app.core.i18n import UI_LANGUAGES
 from app.core.onboarding import ApiAccess, OnboardingChoices, apply_languages, apply_onboarding
+from app.local_engine import launch
 from app.ui import theme
 from app.ui.language_names import DETECT_LANGUAGE, input_language_items
 from app.ui.tray_icons import app_icon
@@ -367,7 +368,7 @@ class OnboardingDialog(QDialog):
         for button, text_key in self._radio_texts:
             button.setText(tr(text_key))
         self._input_language.setItemText(self._input_language.findData(DETECT_LANGUAGE), tr("input_language_detect"))
-        self._local_hint.setText(tr("onboarding_local_hint"))
+        self._local_hint.setText(tr("onboarding_local_bundle_hint" if launch.frozen() else "onboarding_local_hint"))
         self._hotkey_hint.setText(tr("onboarding_hotkey_hint",
                                      hotkey=pretty_hotkey(str(self._ctx.config.get("hotkey", "")))))
         self._transcription_access.retranslate()

@@ -265,12 +265,14 @@ Qt crash during the theme-switch smoke test.
   update that changes `requirements.txt` installs it before the restart is offered; a start
   that misses a package offers the install in a checkout and then starts again, and names the
   tool's reinstall command for packaged installs (`ui/package_install.py`).
-- **Local transcription in a child process.** `app/local_engine/` runs Whisper as
-  `python -m app.local_engine.server` (FastAPI, OpenAI-compatible) supervised by a watchdog
-  thread (`supervisor.py`). The app never imports OpenVINO, CTranslate2 or CUDA: a crashed
+- **Local transcription in a child process.** `app/local_engine/launch.py` selects the commands for
+  device detection, the OpenAI-compatible FastAPI server and benchmarks. Python installations
+  use `python -m`. Frozen Windows apps use the adjacent `WhisperTyperEngine.exe`, which checks its
+  own imports during device detection, even for an explicitly selected device. A watchdog thread
+  (`supervisor.py`) manages the server. The app never imports OpenVINO, CTranslate2 or CUDA. A crashed
   or hung GPU cannot take the tray down, unloading frees the GPU memory for real, and the
-  "Local" provider reuses the normal HTTP transcription path. The packages are optional and
-  installed on first use; on macOS the feature is switched off. See
+  "Local" provider reuses the normal HTTP transcription path. Only Python installations offer to
+  install missing packages. The feature is switched off on macOS. See
   [LOCAL_TRANSCRIPTION.md](LOCAL_TRANSCRIPTION.md).
 - **One request builder for app and command line.** `app/services/transcription_requests.py`
   turns the configuration into a `TranscriptionRequest` (key rotation, hedging, quality

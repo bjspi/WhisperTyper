@@ -23,7 +23,7 @@ from app.audio.store import RecordingStore
 from app.context import AppContext
 from app.controllers.file_actions import FileActions
 from app.controllers.hotkeys import HotkeyController
-from app.controllers.local_engine import LOCAL_ENGINE_SUPPORTED, LocalEngineController
+from app.controllers.local_engine import LocalEngineController
 from app.controllers.permissions import MacPermissions
 from app.controllers.post_rephrase import PostRephraseController
 from app.controllers.recording import RecordingController
@@ -66,7 +66,7 @@ class WhisperTyperApp(QObject):
         # Read before the guide marks it done: a new installation starts at login by default.
         new_installation = is_new_installation(config)
         if new_installation:
-            run_onboarding(self.ctx, local_supported=LOCAL_ENGINE_SUPPORTED)
+            run_onboarding(self.ctx, local_supported=LocalEngineController.supported())
         set_ip_family(config.get("network_ip_family", "auto"))
 
         self._closing = False

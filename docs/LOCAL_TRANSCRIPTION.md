@@ -7,9 +7,11 @@ default, and available on Windows and Linux (switched off on macOS).
 
 1. **Settings → Local transcription → Enable local transcription**, or pick **Local (this PC)**
    as the provider on the Transcription page.
-2. The first time, WhisperTyper lists the Python packages it needs and asks before installing
-   them with pip into the Python environment it runs in (the project venv when there is one).
-   It installs about 300 MB, or about 2 GB when an NVIDIA GPU is present (the CUDA libraries).
+2. **Windows bundles** that include the engine skip package installation. If the helper or a
+   required module is missing, check **Settings → Local transcription** for the error and repair
+   the installation. **Python installations** list the required packages and ask before installing
+   them into the active Python environment. The download is about 300 MB, or about 2 GB when
+   an NVIDIA GPU is present (the CUDA libraries).
    pip's output shows live. If the install fails, the switch stays off and the output is
    also written to `WhisperTyper.log`.
 3. The model is downloaded from Hugging Face the first time the engine loads (0.5–3 GB). The
@@ -20,6 +22,37 @@ for it (up to two minutes): the spinner says the local model is loading, then sw
 "Transcribing…". Only a download still running after that fails, with a hint to its progress.
 
 By hand: `pip install -e ".[local]"`, plus `.[local-nvidia]` for NVIDIA or `.[local-intel]` for Intel GPUs/NPUs.
+
+## Packaging the Windows engine
+
+Build the CPU helper in a clean Python 3.12 environment from the project root. These commands
+run on the build machine. The installed app needs no system Python.
+
+```powershell
+python -m pip install ".[local]" "pyinstaller>=6.9"
+python -m PyInstaller --onedir --console --name WhisperTyperEngine --contents-directory _engine `
+    --paths . --collect-data faster_whisper --collect-binaries ctranslate2 `
+    --collect-submodules huggingface_hub --hidden-import multipart --copy-metadata huggingface_hub `
+    --workpath deploy/build --distpath deploy/dist --specpath deploy/build app/local_engine/helper.py
+```
+
+Include both `WhisperTyperEngine.exe` and its entire `_engine` directory from
+`deploy/dist/WhisperTyperEngine/` beside the GUI executable. Keep the GUI's own runtime directory
+separate. Include `psutil` in the GUI build for process supervision. Keep the helper in console mode
+so Qt can read stdout. GPU support requires packaging the corresponding optional runtime and DLLs.
+
+* `WhisperTyperEngine.exe devices` checks required imports and prints one JSON object with
+  `devices` and `errors`. A failed required import appears under `errors.engine`. Missing optional
+  GPU components leave the CPU available.
+* `serve` uses the existing `WHISPERTYPER_ENGINE_SETTINGS` and `WHISPERTYPER_ENGINE_PARENT_PID`
+  environment variables. The app sets both and stops the server on exit.
+* `bench` takes the same arguments as `python -m app.local_engine.bench`.
+
+For an installation test, use a Windows machine without Python, choose local transcription in
+the first-start guide, check the device list and wait for the model. The helper needs outbound
+HTTPS to Hugging Face for the download. Keep its path stable across builds for path-based
+firewall rules. Dictate a sentence, quit the tray app and check that no `WhisperTyperEngine.exe`
+process remains. Start again offline to confirm the cached model works.
 
 ## Devices and backends
 

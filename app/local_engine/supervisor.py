@@ -24,13 +24,13 @@ import time
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from app.local_engine import launch
 from app.local_engine.catalog import PARENT_PID_ENV, SETTINGS_ENV, EngineSettings
+from app.local_engine.launch import EngineCommand
 
 log = logging.getLogger("whispertyper.engine")
 
 OFF, STARTING, LOADING, READY, DOWN, CONFLICT = "off", "starting", "loading", "ready", "down", "conflict"
-SERVER_MODULE = "app.local_engine.server"
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Direct connection: a system proxy must never see (or break) localhost traffic.
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -78,24 +78,21 @@ def backoff_remaining(attempts: int, last_start: Optional[float], now: float, st
     return max(0.0, last_start + delay - now)
 
 
-def server_command() -> List[str]:
-    """The engine process command; pythonw avoids a console window."""
-    exe = sys.executable
-    pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
-    return [pythonw if sys.platform == "win32" and os.path.isfile(pythonw) else exe, "-m", SERVER_MODULE]
-
-
 def is_engine_process(cmdline: List[str]) -> bool:
     """A process started as the engine (by this or an earlier, crashed app instance)."""
+    if launch.frozen():
+        return (len(cmdline) == 2 and cmdline[1] == EngineCommand.SERVE.value
+                and os.path.normcase(cmdline[0]) == os.path.normcase(str(launch.helper_path())))
     args = [arg.lower() for arg in cmdline]
-    return any(arg == "-m" and nxt == SERVER_MODULE for arg, nxt in zip(args, args[1:]))
+    return any(arg == "-m" and nxt == EngineCommand.SERVE.module for arg, nxt in zip(args, args[1:]))
 
 
 def _child_environment(settings: EngineSettings) -> Dict[str, str]:
     env = dict(os.environ)
     env[SETTINGS_ENV] = settings.to_json()
     env[PARENT_PID_ENV] = str(os.getpid())
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [PROJECT_ROOT, env.get("PYTHONPATH", "")]))
+    if not launch.frozen():
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(launch.PROJECT_ROOT), env.get("PYTHONPATH", "")]))
     # The engine only talks to localhost; Hugging Face downloads still use the system proxy.
     env.setdefault("NO_PROXY", "127.0.0.1,localhost")
     env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
@@ -285,14 +282,13 @@ class Supervisor:
 
     def _start(self, reason: str) -> None:
         assert self.settings is not None
-        cmd = server_command()
         log.info("Starting the local engine (%s): %s on %s:%d", reason, self.settings.device, self.settings.host,
                  self.settings.port)
         self._started_at = time.monotonic()
         self._fail_streak = 0
         try:
             self._proc = subprocess.Popen(
-                cmd, cwd=PROJECT_ROOT, env=_child_environment(self.settings), stdin=subprocess.DEVNULL,
+                EngineCommand.SERVE.argv(), cwd=launch.working_directory(), env=_child_environment(self.settings), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             log.info("Local engine started, PID %d", self._proc.pid)

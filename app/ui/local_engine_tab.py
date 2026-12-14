@@ -41,7 +41,7 @@ from app.controllers.file_actions import ENGINE_LOG_PATH
 from app.controllers.local_engine import UNAVAILABLE, LocalEngineController
 from app.core.constants import APP_DATA_DIR
 from app.core.i18n import TranslationManager
-from app.local_engine import availability
+from app.local_engine import availability, launch
 from app.local_engine.catalog import (
     AUTO_DEVICE,
     CTRANSLATE2,
@@ -58,8 +58,8 @@ from app.local_engine.catalog import (
     model_path,
     resolve_device,
 )
+from app.local_engine.launch import EngineCommand
 from app.local_engine.supervisor import CONFLICT, DOWN, LOADING, OFF, READY, STARTING, EngineStatus
-from app.platform import installation
 from app.services.http_transport import request
 from app.ui import message_dialog
 from app.ui.local_engine_install import install
@@ -114,6 +114,9 @@ class LocalEngineTab(QWidget):
         engine.status_changed.connect(self._render_status)
         engine.devices_changed.connect(self._refresh_devices)
         engine.devices_changed.connect(self._update_packages_row)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.shutdown)
         self._test_done.connect(self._on_test_done)
         self.load(ctx.config)
         self.retranslate_ui()
@@ -257,7 +260,7 @@ class LocalEngineTab(QWidget):
         self._loading_form = True
         try:
             self._saved_device = str(config.get("local_device") or AUTO_DEVICE)
-            # Unsupported here (macOS, frozen build): the switch stays off and cannot be turned on.
+            # Keep the switch off when there is no way to launch the engine.
             self.enabled_checkbox.setEnabled(self._engine.supported())
             self.enabled_checkbox.setChecked(self._engine.supported()
                                              and bool(config.get("local_engine_enabled", False)))
@@ -301,6 +304,9 @@ class LocalEngineTab(QWidget):
 
     def request_enable(self) -> bool:
         """Turn the engine on (selecting the "Local" provider); False when the user declined the install."""
+        if problem := self._engine.support_problem():
+            self._ctx.notifier.show(self.translator.tr(problem))
+            return False
         if not self.enabled_checkbox.isChecked():
             self.enabled_checkbox.setChecked(True)
         return self.enabled_checkbox.isChecked()
@@ -318,6 +324,8 @@ class LocalEngineTab(QWidget):
         self.enabled_changed.emit(on)
 
     def _missing_requirements(self) -> List[str]:
+        if launch.frozen():
+            return []  # the helper checks its own imports, the app cannot install into its archive
         return availability.install_packages(availability.display_adapters())
 
     def _ensure_packages(self) -> bool:
@@ -337,11 +345,19 @@ class LocalEngineTab(QWidget):
 
     def _update_packages_row(self) -> None:
         tr = self.translator.tr
-        if not self._engine.supported():
-            self.packages_label.setText(tr("local_engine_unsupported"))
+        if problem := self._engine.support_problem():
+            self.packages_label.setText(tr(problem))
             self.install_button.hide()
             self.packages_label.show()
             set_style_state(self.packages_label, "level", "bad")
+            return
+        if launch.frozen():
+            detail = self._engine.helper_error()
+            self.install_button.hide()
+            self.packages_label.setVisible(bool(detail))
+            if detail:
+                self.packages_label.setText(f"{tr('local_engine_helper_failed')} {detail}")
+                set_style_state(self.packages_label, "level", "bad")
             return
         if self._ctx.config.get("local_engine_setup_pending"):
             self.packages_label.setText(tr("local_engine_setting_up"))
@@ -627,14 +643,14 @@ class LocalEngineTab(QWidget):
         self.bench_table.setRowCount(0)
         self.bench_table.show()
         process = QProcess(self)
-        process.setProgram(installation.console_python())
-        process.setArguments(["-m", "app.local_engine.bench", path, "--device", device, "--models-dir",
-                              self._models_dir(), "--language", str(self._ctx.config.get("input_language", ""))])
-        from app.local_engine.supervisor import PROJECT_ROOT
-
-        process.setWorkingDirectory(PROJECT_ROOT)
+        program, *args = EngineCommand.BENCH.argv(path, "--device", device, "--models-dir",
+                                                  self._models_dir(), "--language", str(self._ctx.config.get("input_language", "")))
+        process.setProgram(program)
+        process.setArguments(args)
+        process.setWorkingDirectory(launch.working_directory())
         process.readyReadStandardOutput.connect(self._read_benchmark)
         process.finished.connect(lambda code, _status: self._on_benchmark_finished(code))
+        process.errorOccurred.connect(self._on_benchmark_error)
         self._bench, self._bench_buffer = process, ""
         self.bench_button.setText(tr("local_bench_stop"))
         self.bench_status_label.setText(tr("local_bench_running"))
@@ -675,6 +691,10 @@ class LocalEngineTab(QWidget):
                 item.setToolTip(event.get("text") or event.get("error") or "")
                 self.bench_table.setItem(row, column, item)
 
+    def _on_benchmark_error(self, error: QProcess.ProcessError) -> None:
+        if error == QProcess.ProcessError.FailedToStart:
+            self._on_benchmark_finished(-1)
+
     def _on_benchmark_finished(self, code: int) -> None:
         tr = self.translator.tr
         self._read_benchmark()
@@ -682,7 +702,7 @@ class LocalEngineTab(QWidget):
             if code != 0:
                 error = bytes(self._bench.readAllStandardError().data()).decode("utf-8", "replace").strip()
                 logging.warning("local_engine_benchmark exit code %s: %s", code, error[-2000:])
-                self.bench_status_label.setText(tr("local_bench_failed", error=error.splitlines()[-1] if error else code))
+                self.bench_status_label.setText(tr("local_bench_failed", error=error.splitlines()[-1] if error else self._bench.errorString()))
             else:
                 self.bench_status_label.setText(tr("local_bench_done"))
             self._bench.deleteLater()
@@ -699,8 +719,10 @@ class LocalEngineTab(QWidget):
 
     def shutdown(self) -> None:
         """Stop a running benchmark (window closing)."""
-        if self._bench is not None:
-            self._bench.kill()
+        process = self._bench
+        if process is not None:
+            process.kill()
+            process.waitForFinished(3000)
 
     # --- Translation -----------------------------------------------------------------------
     def retranslate_ui(self) -> None:
@@ -710,7 +732,7 @@ class LocalEngineTab(QWidget):
         self.server_group.setTitle(tr("local_server_group"))
         self.test_group.setTitle(tr("local_test_group"))
         self.enabled_checkbox.setText(tr("local_engine_enabled"))
-        self.enabled_checkbox.setToolTip(tr("local_engine_enabled_tooltip"))
+        self.enabled_checkbox.setToolTip(tr("onboarding_local_bundle_hint" if launch.frozen() else "local_engine_enabled_tooltip"))
         self.restart_button.setText(tr("local_restart_button"))
         self.self_test_button.setText(tr("local_self_test_button"))
         self.self_test_button.setToolTip(tr("local_self_test_tooltip"))
