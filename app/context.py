@@ -8,6 +8,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
 from app.audio.store import RecordingStore
+from app.core.api_keys import GroqKeyRotation
 from app.core.config_store import ConfigStore
 from app.core.i18n import TranslationManager
 from app.ui import theme
@@ -83,6 +84,7 @@ class AppContext(QObject):
         self.notifier = Notifier(dark=lambda: theme.resolve_dark(self.config.get("color_theme", "system"),
                                                                   QApplication.instance()))
         self.recordings = recordings
+        self.transcription_keys = GroqKeyRotation()
 
     def tr(self, key: str, **kwargs: Any) -> str:  # type: ignore[override]  # Qt's static tr() is unused
         """Translate ``key`` in the current UI language."""

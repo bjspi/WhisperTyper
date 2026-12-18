@@ -245,8 +245,11 @@ when rotation is on, otherwise the same key. The first successful response wins 
 processed exactly once — replacements, rephrasing or the instruction, insertion; the other
 attempt finishes in the background and is discarded. A failure that arrives before any stall
 is reported exactly as without the option; when one attempt fails after the hedge started,
-the other is awaited, and if both fail the first error is shown. Without the option a paid
-request is never sent twice.
+the other is awaited. If both attempts fail, the first error is shown unless
+[Groq key rotation](API_KEYS.md#optional-groq-rotation) handles a rate limit.
+Two HTTP 429 responses allow a retry with the next unused key. A different
+error takes precedence over a 429 and stops retries. A fast 429 can also
+trigger a key switch without hedging.
 
 Logs of a hedged request, in order:
 - `transcription_hedge op=… started trigger=upload|response after_ms=… upload_bytes=…

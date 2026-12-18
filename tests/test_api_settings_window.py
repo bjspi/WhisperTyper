@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from unittest.mock import Mock, patch
 
+import httpx
 import pytest
 
 pytest.importorskip("PyQt6.QtWidgets")
@@ -138,6 +139,66 @@ def test_connection_test_runs_off_the_gui_thread_and_ignores_clicks_meanwhile(ma
     assert not tester.busy and button.isEnabled() and button.text() == caption
     assert message_box.inform.call_count == 1
     assert message_box.inform.call_args.args[1] == window.translator.tr("conn_test_title")
+
+
+def test_groq_probe_retries_429_and_shares_cooldown_with_recordings(make_window):
+    window, _path = make_window(groq_key_rotation=True, transcription_key_profile_id="g2")
+    limited = httpx.Response(429, headers={"Retry-After": "864"}, json={"error": {"code": "rate_limit_exceeded"}})
+    with (
+        patch("app.services.net.request", side_effect=[limited, httpx.Response(200, json={"text": ""})]) as post,
+        patch("app.ui.connection_tester.message_dialog") as dialog,
+    ):
+        window.test_transcription_api_button.click()
+        window._connection_tester.wait()
+    first, second = post.call_args_list
+    assert first.kwargs["headers"]["Authorization"] == "Bearer gsk-test-two-0000"
+    assert second.kwargs["headers"]["Authorization"] == "Bearer gsk-test-one-0000"
+    assert first.kwargs["files"] == second.kwargs["files"]
+    assert dialog.inform.call_count == 1
+    assert dialog.inform.call_args.args[2] == window.translator.tr("conn_test_ok_rotated")
+    assert dialog.inform.call_args.args[-1] == dialog.SUCCESS
+    assert [window.ctx.transcription_keys.next_key(window.config) for _ in range(2)] == ["gsk-test-one-0000"] * 2
+    assert window.config["transcription_key_profile_id"] == "g2"
+
+
+def test_connection_tests_take_turns_with_recordings_but_isolate_unsaved_keys(make_window):
+    window, _path = make_window(groq_key_rotation=True)
+    with (
+        patch("app.services.net.request", return_value=httpx.Response(200, json={"text": ""})) as post,
+        patch("app.ui.connection_tester.message_dialog"),
+    ):
+
+        def probe():
+            window._connection_tester.test_transcription()
+            window._connection_tester.wait()
+            return post.call_args.kwargs["headers"]["Authorization"]
+
+        assert probe() == "Bearer gsk-test-one-0000"
+        assert window.ctx.transcription_keys.next_key(window.config) == "gsk-test-two-0000"
+        assert probe() == "Bearer gsk-test-one-0000"
+        selector = window.transcription_key_profile_selector
+        selector.setCurrentIndex(selector.findData("g2"))
+        assert probe() == "Bearer gsk-test-two-0000"
+        assert probe() == "Bearer gsk-test-one-0000"
+        assert window.ctx.transcription_keys.next_key(window.config) == "gsk-test-two-0000"
+
+
+@pytest.mark.parametrize("enabled,status,count", [(True, 429, 2), (False, 429, 1), (True, 401, 1), (True, 500, 1)])
+def test_connection_test_respects_unsaved_rotation_and_reports_exhaustion(make_window, enabled, status, count):
+    window, _path = make_window(groq_key_rotation=not enabled)
+    window._api_keys_tab.groq_rotation.setChecked(enabled)
+    failure = httpx.Response(status, json={"error": {"message": "Requests per day exhausted"}})
+    with (
+        patch("app.services.net.request", side_effect=[failure] * count) as post,
+        patch("app.ui.connection_tester.message_dialog") as dialog,
+    ):
+        window._connection_tester.test_transcription()
+        window._connection_tester.wait()
+    assert post.call_count == count
+    assert dialog.inform.call_count == 1 and dialog.inform.call_args.args[-1] == dialog.WARNING
+    if status == 429:
+        message = dialog.inform.call_args.args[2]
+        assert "rate limit" in message and "HTTP 429" in message and "Requests per day exhausted" in message
 
 
 def test_a_tray_provider_switch_saves_only_the_switch_and_keeps_the_chosen_custom_key(make_window):

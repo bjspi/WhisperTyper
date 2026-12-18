@@ -85,7 +85,7 @@ flowchart TB
 | `app/core/` | **Pure logic.** No Qt, no app state, no I/O side effects beyond what the function name says. Everything here is unit-testable headless — this is what the CI test suite covers. |
 | `app/audio/`, `app/hotkeys/`, `app/platform/` | Platform adapters around PyAudio / Win32 / macOS frameworks and OS processes. |
 | `app/services/` | Network, external tools (FFmpeg, git), clipboard and permission APIs. Each network round-trip is a plain function (`transcribe`, `rephrase_text`) wrapped by one `QObject` worker on its own `QThread`. Workers are **self-contained**: the caller snapshots all config values on the GUI thread and passes plain values in, so no worker ever reads shared mutable state from its own thread. |
-| `app/context.py` | `AppContext`: the shared configuration dict and its persistence, the translator, the thread-safe `Notifier` (status balloons), the recording store, and a `files_changed` signal for menus. |
+| `app/context.py` | `AppContext` holds the shared configuration and its persistence, the translator, the thread-safe `Notifier` (status balloons), the recording store, the Groq rotation for transcriptions and connection tests, and a `files_changed` signal for menus. |
 | `app/controllers/` | The runtime behaviour, one class per responsibility (recording lifecycle, transcription pipeline, text insertion, hotkey listeners, tray menu, …). Each controller receives its collaborators in its constructor. |
 | `app/ui/` | Widgets, painters and the settings window. `app/ui/settings/` holds `SettingsWindow` and its pages; the declarative `bindings`/`texts` tables load, save and translate the form. |
 | `app/cli/` | The `whispertyper` command (rich-click). Without a command it starts the tray app through `app/host.py`, the only place that imports Qt at startup. `transcribe`, `rephrase`, `prompts` and `info` run headless and synchronously (`headless.py`): they read the saved configuration without writing it and reuse the services and core routing the tray app uses, so a file transcribed on the command line gets the same request, corrections and rephrasing. Results go to stdout (panels in a terminal, plain text when redirected, JSON with `--json`); progress and errors go to stderr. |
@@ -276,7 +276,12 @@ Qt crash during the theme-switch smoke test.
   [LOCAL_TRANSCRIPTION.md](LOCAL_TRANSCRIPTION.md).
 - **One request builder for app and command line.** `app/services/transcription_requests.py`
   turns the configuration into a `TranscriptionRequest` (key rotation, hedging, quality
-  fallback, ffmpeg). The tray pipeline and the CLI only differ in the target: the app starts
+  fallback, ffmpeg). With Groq rotation enabled, workers share a fixed key pool and
+  synchronized `Retry-After` deadlines. Each upload retries HTTP 429 with unused keys
+  from that pool without advancing the primary rotation or repeating audio preparation.
+  The transcription connection test uses the same rate limit handling in `services/net.py`.
+  Tests with unsaved credential changes use a separate rotation in `ConnectionTester`.
+  The tray pipeline and the CLI only differ in the target: the app starts
   its local engine on demand, the CLI reaches it only through the running app's server for
   other programs.
 - **The terminal command on PATH.** `SystemIntegration` (on by default, applied at every

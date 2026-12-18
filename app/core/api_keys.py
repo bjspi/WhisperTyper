@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import threading
+import time
 import uuid
 from typing import Any, Mapping
 from urllib.parse import urlsplit
@@ -251,12 +253,44 @@ def groq_rotation_keys(config: Mapping[str, Any]) -> tuple[str, ...]:
     )
 
 
+def same_transcription_keys(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
+    """Compare the effective starting credential and rotation order, ignoring profile labels."""
+    if selected_api_key(first, "transcription") != selected_api_key(second, "transcription"):
+        return False
+    return groq_rotation_keys(first) == groq_rotation_keys(second)
+
+
+class GroqKeyPool:
+    """Fixed credentials for in-flight workers, with shared in-memory rate limit deadlines."""
+
+    def __init__(self, keys: tuple[str, ...]) -> None:
+        """A changed configuration gets a new pool so old workers never see new keys."""
+        self.keys = keys
+        self._retry_at: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def defer(self, key: str, seconds: float) -> None:
+        """Respect Groq's Retry-After across overlapping uploads and later recordings."""
+        with self._lock:
+            self._retry_at[key] = max(self._retry_at.get(key, 0), time.monotonic() + seconds)
+
+    def candidates(self, primary: str) -> tuple[str, ...]:
+        """One cycle from primary, skipping limited keys while any alternative is available."""
+        start = self.keys.index(primary)
+        ordered = self.keys[start:] + self.keys[:start]
+        with self._lock:
+            now = time.monotonic()
+            available = tuple(key for key in ordered if self._retry_at.get(key, 0) <= now)
+        # If all keys are limited, a new request can still obtain a current provider response.
+        return available or (primary,)
+
+
 class GroqKeyRotation:
     """Rotate transcription credentials on the GUI thread, before workers receive snapshots."""
 
     def __init__(self) -> None:
-        """Keep only the last pool/selection and the next slot; no locks or disk writes."""
-        self._pool: tuple[str, ...] = ()
+        """Only the request builder advances the next primary slot."""
+        self.pool: GroqKeyPool | None = None
         self._selected = ""
         self._next = 0
         self.last_profile_id = ""
@@ -268,17 +302,19 @@ class GroqKeyRotation:
         self.last_profile_id = profile["id"] if profile else ""
         keys = groq_rotation_keys(config) if selected else ()
         if not keys:
-            self._pool = ()
+            self.pool = None
             return selected
-        if keys != self._pool or selected != self._selected:
-            self._pool, self._selected, self._next = keys, selected, keys.index(selected)
-        key = keys[self._next]
+        if self.pool is None or keys != self.pool.keys or selected != self._selected:
+            self.pool = GroqKeyPool(keys)
+            self._selected, self._next = selected, keys.index(selected)
+        key = self.pool.candidates(keys[self._next])[0]
         self.last_profile_id = next(
             profile["id"] for profile in config["api_key_profiles"] if profile["provider"] == "groq" and _clean_key(profile["key"]) == key
         )
-        self._next = (self._next + 1) % len(keys)
+        self._next = (keys.index(key) + 1) % len(keys)
         return key
 
     def backup(self, primary: str, offset: int = 1) -> str:
         """Reserve no slot. Offsets count from the most recent primary."""
-        return self._pool[(self._next - 1 + offset) % len(self._pool)] if self._pool else primary
+        keys = self.pool.candidates(primary) if self.pool else (primary,)
+        return keys[offset % len(keys)]

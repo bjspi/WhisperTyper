@@ -106,6 +106,7 @@ def build_request(
     second_pass = _second_pass_mode(config, model, operation_id)
     return TranscriptionRequest(
         api_key=api_key,
+        groq_pool=keys.pool if provider == "groq" else None,
         api_endpoint=endpoint,
         audio_path=audio_path,
         prompt=sent_prompt(config, language),

@@ -27,10 +27,9 @@ from app.controllers.warmup import WarmupScheduler
 from app.controllers.workers import WorkerThreads
 from app.core.api_keys import (
     LOCAL_PROVIDER,
-    GroqKeyRotation,
-    groq_rotation_keys,
     provider_for_url,
     rephrasing_configured,
+    same_transcription_keys,
     selected_api_key,
     transcription_configured,
 )
@@ -120,7 +119,6 @@ class TranscriptionPipeline:
         self._warmup = warmup
         self.workers = workers
         self.closing = False
-        self._key_rotation = GroqKeyRotation()
         #: Final text of the latest delivered transcription (tray copy action, double-click).
         self.last_transcription = ""
         #: Sent form fields and raw result of the latest request per retained recording, for
@@ -180,8 +178,7 @@ class TranscriptionPipeline:
             return
         if snapshot is not None and (
             configured_target(config) != configured_target(self._config)
-            or selected_api_key(config, "transcription") != selected_api_key(self._config, "transcription")
-            or groq_rotation_keys(config) != groq_rotation_keys(self._config)
+            or not same_transcription_keys(config, self._config)
             or any(config.get(key) != self._config.get(key) for key in ("proxy_url", "use_local_px_proxy"))
             or not transcription_configured(self._config)
         ):
@@ -207,7 +204,9 @@ class TranscriptionPipeline:
         # Retained microphone WAVs (including retries) use the selected recording format; the worker
         # resolves ffmpeg only if a long recording still exceeds the upload limit.
         recording_format = config.get("recording_format", "wav") if self._ctx.recordings.owns(audio_path) else None
-        request = build_request(config, audio_path, self._target(), self._key_rotation, timing.operation_id, recording_format, language)
+        request = build_request(
+            config, audio_path, self._target(), self._ctx.transcription_keys, timing.operation_id, recording_format, language
+        )
         extracts_video = bool(request.ffmpeg_path) and is_video_file(audio_path)
         converts_audio = bool(request.ffmpeg_path) and needs_audio_normalization(audio_path)
         # Snapshot the language together with the worker settings. A later settings change must

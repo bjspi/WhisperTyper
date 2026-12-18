@@ -7,12 +7,14 @@ Pure logic (no Qt, no widgets) — the UI passes in the model/url/key and render
 from __future__ import annotations
 
 import logging
+import math
+from http import HTTPStatus
 from typing import Any, Dict, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
 
-from app.core.api_keys import auth_headers, is_local_endpoint
+from app.core.api_keys import GroqKeyPool, auth_headers, is_local_endpoint
 from app.services.http_transport import is_tls_failure, request
 from app.services.netutil import (
     PX_PROXY_URL,
@@ -136,26 +138,46 @@ def classify_transport_error(error: Exception, api_url: str, proxies: Optional[D
     return "unknown"
 
 
-def run_transcription_connection_test(api_url: str, api_key: str, model: str, proxies: Optional[Dict[str, str]]) -> Tuple[str, str]:
+def record_groq_rate_limit(response: httpx.Response, pool: GroqKeyPool | None, api_key: str) -> bool:
+    """Only HTTP 429 on a rotating Groq request permits a retry, even without a usable delay."""
+    if pool is None or response.status_code != HTTPStatus.TOO_MANY_REQUESTS:
+        return False
+    try:
+        seconds = float(response.headers.get("retry-after", "0"))
+    except (TypeError, ValueError):
+        return True
+    if math.isfinite(seconds) and seconds > 0:
+        pool.defer(api_key, seconds)
+    return True
+
+
+def run_transcription_connection_test(
+    api_url: str, api_key: str, model: str, proxies: Optional[Dict[str, str]], pool: GroqKeyPool | None = None
+) -> Tuple[str, str]:
     """Send a tiny test audio to the endpoint and classify the outcome.
 
     Returns (result_key, detail) where result_key is one of:
-    'ok', 'bad_key', 'bad_url', 'proxy', 'proxy_auth', 'ssl', 'reachable',
-    'blocked', 'no_internet', 'unknown'.
+    'ok', 'ok_rotated', 'rate_limited', 'bad_key', 'bad_url', 'proxy', 'proxy_auth',
+    'ssl', 'reachable', 'blocked', 'no_internet', 'local_down', 'unknown'.
     """
-    headers = auth_headers(api_key)
     data = {"model": model}
     files = {"file": ("whispertyper_test.wav", generate_test_wav_bytes(), "audio/wav")}
 
-    try:
-        response = request("POST", api_url, headers=headers, files=files, data=data, proxies=proxies, timeout=15)
-    except Exception as e:
-        return (classify_transport_error(e, api_url, proxies), str(e))
+    candidates = pool.candidates(api_key) if pool else (api_key,)
+    for key in candidates:
+        try:
+            response = request("POST", api_url, headers=auth_headers(key), files=files, data=data, proxies=proxies, timeout=15)
+        except Exception as e:
+            return (classify_transport_error(e, api_url, proxies), str(e))
+        if not record_groq_rate_limit(response, pool, key):
+            break
 
     status = response.status_code
     body = (response.text or "")[:400]
     if status == 200:
-        return ("ok", body)
+        return ("ok_rotated" if key != api_key else "ok", body)
+    if status == HTTPStatus.TOO_MANY_REQUESTS:
+        return ("rate_limited", format_api_error(response))
     if status in (401, 403):
         return ("bad_key", f"HTTP {status}: {body}")
     if status == 407:

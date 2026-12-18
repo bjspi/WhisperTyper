@@ -307,6 +307,7 @@ class ApiPage(SettingsWindowBase):
         return {
             "rephrasing_enabled": self.rephrasing_provider_selector.currentData() != REPHRASING_OFF,
             "api_key_profiles": self._api_keys_tab.profiles(),
+            "groq_key_rotation": self._api_keys_tab.groq_rotation.isChecked(),
             "api_endpoint": self.api_endpoint_input.text(),
             "transcription_key_profile_id": self.transcription_key_profile_selector.currentData(),
             "rephrasing_api_url": self.rephrasing_api_url_input.text(),

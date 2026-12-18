@@ -92,16 +92,37 @@ key values and invalid header values are skipped. Rotation is disabled by defaul
 and only applies to a Groq transcription endpoint. OpenAI and Custom endpoints use
 their key in use.
 
-Microphone/file transcription and manual retries take the next key when their
-worker is constructed. Hedges and parallel quality requests choose keys by offset
-from that primary without moving the next primary slot. For two keys, four logical
+Microphone and file transcriptions, manual retries and transcription connection
+tests take the next key when their worker is constructed. Hedges and parallel
+quality requests choose keys by offset from that primary without moving the
+next primary slot. For two keys, four logical
 requests therefore use A, B, A, B even if all backups stay idle. In-flight workers
 keep their own credential snapshots.
 Changing the key in use or the key pool restarts the cycle at that key.
-Rephrasing prompts and connection tests always use the key shown in their section. Rotation does not add automatic retries or failure-based key
-switching. All configured Groq keys participate when rotation is enabled.
+
+The transcription connection test uses the current form, including unsaved edits
+to the rotation switch, key selection and profiles. When the effective keys match
+the saved settings, tests and recordings share the same rotation and rate limit
+deadlines. Testing different keys uses a separate rotation until the settings are
+saved. The CLI has its own rotation per session. Rephrasing and its connection
+test always use their own selected key.
+
+When Groq returns HTTP 429, WhisperTyper automatically resends the same audio
+with the next available key. Each upload or quality pass tries each remaining
+key at most once, skipping any key already used by a parallel hedge. For split
+files, only the affected part is retried. Other errors stop the retry sequence.
+When no keys remain, the usual error and manual retry options apply. A connection
+test reports a successful switch or shows the rate limit with the provider's
+details if it runs out of keys.
+
+Groq can apply a shared limit to an entire organization. Another key only helps
+if it has quota available. When Groq sends a numeric `Retry-After` header,
+WhisperTyper skips that key for the specified number of seconds while other
+keys are available. If all keys are cooling down, a new request tries just
+its primary key. These deadlines live in memory and reset with the rotation.
 
 The INFO record `transcription_credential` links each operation's `op` ID to the
 chosen `profile_id`, provider and rotation flag. The profile ID is also stored
 with its row in `config.json`. Key values and profile names are never included in
-this log record.
+this log record. Automatic switches during transcription log `transcription_key_retry`
+with the operation ID and status code.

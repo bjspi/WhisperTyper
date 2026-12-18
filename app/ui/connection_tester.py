@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, Optional
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QPushButton
 
-from app.core.api_keys import LOCAL_PROVIDER, provider_for_url
+from app.core.api_keys import LOCAL_PROVIDER, GroqKeyRotation, provider_for_url, same_transcription_keys, transcription_configured
 from app.core.models import LOCAL_TRANSCRIPTION_MODEL
 from app.core.redaction import redact_for_log
 from app.core.textutil import clean_model_name
@@ -46,6 +46,7 @@ class ConnectionTester(QObject):
         """Keep the settings window for its form widgets and translator."""
         super().__init__(window)
         self._w = window
+        self._form_keys = GroqKeyRotation()
         self._thread: Optional[threading.Thread] = None
         self._reported.connect(self._on_reported)
 
@@ -106,25 +107,38 @@ class ConnectionTester(QObject):
             self._w, tr("api_test_fail_title"), tr("api_test_exception_text", error=str(error)), tr("ok_button"), message_dialog.ERROR
         )
 
+    def _test_keys(self, form: Dict[str, Any]) -> GroqKeyRotation:
+        """Share the app's rotation unless the form is testing different credentials."""
+        if same_transcription_keys(form, self._w.config):
+            return self._w.ctx.transcription_keys
+        return self._form_keys
+
     def test_transcription(self) -> None:
         """Send a tiny test audio to the endpoint and report the classified outcome."""
+        if self.busy:
+            return
         w = self._w
-        api_url = w.api_endpoint_input.text().strip()
-        api_key = w._ui_api_key("transcription")
+        form = w._form_api_config()
+        if not transcription_configured(form):
+            self._fail("api_test_fail_title", "recording_no_api_keys")
+            return
+        api_url = form["api_endpoint"].strip()
         model = clean_model_name(w.model_dropdown.currentText())
+        pool = None
         if provider_for_url(api_url) == LOCAL_PROVIDER:
             # The running engine is tested; it uses the saved settings of its page.
             if w.local_engine.status.state != READY:
                 self._fail("api_test_fail_title", "local_test_not_ready")
                 return
             api_url, api_key, model = w.local_engine.endpoint(), "", LOCAL_TRANSCRIPTION_MODEL
-        elif not api_url or not w._ui_key_ready("transcription"):
-            self._fail("api_test_fail_title", "recording_no_api_keys")
-            return
+        else:
+            keys = self._test_keys(form)
+            api_key = keys.next_key(form)
+            pool = keys.pool
         proxies = self._form_proxies()
 
         def probe() -> Callable[[], None]:
-            result_key, detail = net.run_transcription_connection_test(api_url, api_key, model, proxies)
+            result_key, detail = net.run_transcription_connection_test(api_url, api_key, model, proxies, pool)
             return partial(self._report_transcription, result_key, detail)
 
         self._start(w.test_transcription_api_button, probe)
@@ -135,7 +149,7 @@ class ConnectionTester(QObject):
         logging.info(f"Transcription connection test result: {result_key} ({redact_for_log(detail)})")
         message = w.translator.tr(f"conn_test_{result_key}", detail=detail)
         # Only a genuine 200 is a success; anything else must not read as "everything is fine".
-        if result_key == "ok":
+        if result_key in ("ok", "ok_rotated"):
             message_dialog.inform(w, w.translator.tr("conn_test_title"), message, w.translator.tr("ok_button"), message_dialog.SUCCESS)
         else:
             message_dialog.inform(w, w.translator.tr("conn_test_title"), message, w.translator.tr("ok_button"), message_dialog.WARNING)

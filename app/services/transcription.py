@@ -12,21 +12,22 @@ import queue
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, replace
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass, field, replace
+from http import HTTPStatus
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import httpx
 
 from app.audio.aac_encoder import available_aac_bitrates, encode_wav_to_aac
 from app.core import audio_formats
-from app.core.api_keys import auth_headers
+from app.core.api_keys import GroqKeyPool, auth_headers
 from app.core.models import transcription_form_fields
 from app.core.rephrase_routing import usable_transcript
 from app.core.textutil import clean_model_name
 from app.core.timing import OperationTiming
 from app.services import ffmpeg, transcription_diagnostics
 from app.services.http_transport import request
-from app.services.net import api_error_details
+from app.services.net import api_error_details, record_groq_rate_limit
 
 Translate = Callable[..., str]
 #: Text of a response and its decoded JSON body.
@@ -58,6 +59,10 @@ class TranscriptionError(Exception):
     """A failure whose (already translated) message is shown to the user as-is."""
 
 
+class _RateLimited(TranscriptionError):
+    """Groq rejected an upload that can be retried with another rotating key."""
+
+
 @dataclass(frozen=True)
 class TranscriptionRequest:
     """Everything one request needs, snapshotted on the GUI thread.
@@ -68,7 +73,7 @@ class TranscriptionRequest:
     exceed ``max_upload_bytes``, so ordinary recordings never pay for the lookup.
     """
 
-    api_key: str
+    api_key: str = field(repr=False)
     api_endpoint: str
     audio_path: str
     prompt: str
@@ -85,7 +90,7 @@ class TranscriptionRequest:
     #: Key for a parallel second attempt over a fresh connection when the first one stalls
     #: (the next Groq key when rotation is on, else the same key, "" for a keyless endpoint);
     #: None disables hedging.
-    hedge_api_key: Optional[str] = None
+    hedge_api_key: Optional[str] = field(default=None, repr=False)
     #: Seconds without a response byte after the upload before the second attempt starts (plus 0.5 s per MB).
     hedge_response_wait_s: float = DEFAULT_HEDGE_RESPONSE_WAIT_S
     #: Log the confidence details (log-probabilities) where the model offers them.
@@ -97,12 +102,14 @@ class TranscriptionRequest:
     second_pass_threshold: float = -0.5
     second_pass_prompt: str = ""
     #: Key for the second transcription (the next Groq key when rotation is on); None = ``api_key``.
-    second_pass_api_key: Optional[str] = None
+    second_pass_api_key: Optional[str] = field(default=None, repr=False)
     #: The endpoint is the local engine, which may still be starting: wait up to this long for it
     #: to be ready before sending (0 = send at once).
     local_engine_wait_s: float = 0.0
     #: Translated reason why the local engine cannot transcribe; the request fails with it at once.
     local_engine_error: str = ""
+    #: Present only for opted-in Groq transcription. The set of credentials is fixed at dispatch.
+    groq_pool: Optional[GroqKeyPool] = field(default=None, repr=False)
 
     @property
     def wants_details(self) -> bool:
@@ -580,6 +587,23 @@ def _timeouts(upload_size: int) -> Tuple[float, float]:
 
 
 def _send(req: TranscriptionRequest, upload: _Upload, timing: OperationTiming, tr: Translate) -> _Parsed:
+    """Retry only a rate-limited upload, once per remaining key, without repeating preparation."""
+    keys = iter(req.groq_pool.candidates(req.api_key) if req.groq_pool else (req.api_key,))
+    primary = next(keys)
+    if primary != req.api_key:
+        req = replace(req, api_key=primary)
+    while True:
+        try:
+            return _send_once(req, upload, timing, tr, keys)
+        except _RateLimited:
+            key = next(keys, None)
+            if key is None:
+                raise
+            logging.info("transcription_key_retry op=%s status=429", timing.operation_id)
+            req = replace(req, api_key=key, hedge_api_key=None)
+
+
+def _send_once(req: TranscriptionRequest, upload: _Upload, timing: OperationTiming, tr: Translate, keys: Iterator[str]) -> _Parsed:
     """POST the multipart request and return the transcription text with the response body."""
     model = clean_model_name(req.model)
     data = transcription_form_fields(model, req.prompt, req.temperature, req.language.lower() if req.language else "", req.wants_details)
@@ -588,7 +612,7 @@ def _send(req: TranscriptionRequest, upload: _Upload, timing: OperationTiming, t
     filename = audio_formats.upload_filename(upload.path)
     # Hedging buffers the upload. Large custom-provider files keep streaming from disk.
     if req.hedge_api_key is not None and upload.size <= 100 * 1024 * 1024:
-        return _send_hedged(req, upload, timing, tr, data, filename, content_type, (send_timeout, read_timeout))
+        return _send_hedged(req, upload, timing, tr, data, filename, content_type, (send_timeout, read_timeout), keys)
     with open(upload.path, "rb") as audio_file:
         files = {"file": (filename, audio_file, content_type)}
         logging.debug(
@@ -607,19 +631,22 @@ def _send(req: TranscriptionRequest, upload: _Upload, timing: OperationTiming, t
             proxies=req.proxies,
             timeout=(send_timeout, read_timeout),
         )
-        # The transport returns only after reading the complete response body.
+    # Intermediate 429s must not end the measured request.
+    if response.status_code != HTTPStatus.TOO_MANY_REQUESTS or req.groq_pool is None:
         timing.mark("transcription_response_received")
-
-    transcription, payload = _parse(response, tr, timing)
+    transcription, payload = _parse(response, tr, timing, req.groq_pool, req.api_key)
     timing.mark("transcription_response_parsed")
     return transcription, payload
 
 
-def _parse(response: httpx.Response, tr: Translate, timing: OperationTiming) -> _Parsed:
+def _parse(response: httpx.Response, tr: Translate, timing: OperationTiming, pool: GroqKeyPool | None, api_key: str) -> _Parsed:
     """The text and JSON body of a complete response; any non-200 status is a user-facing error."""
     if response.status_code != 200:
         logging.warning("transcription_failed op=%s status=%s", timing.operation_id, response.status_code)
-        raise TranscriptionError(tr("transcription_api_error", status=response.status_code, details=api_error_details(response)))
+        message = tr("transcription_api_error", status=response.status_code, details=api_error_details(response))
+        if record_groq_rate_limit(response, pool, api_key):
+            raise _RateLimited(message)
+        raise TranscriptionError(message)
     payload = response.json()
     if not isinstance(payload, dict) or "text" not in payload or not isinstance(payload["text"], (str, type(None))):
         raise TranscriptionError(tr("transcription_api_error", status=response.status_code, details=api_error_details(response)))
@@ -649,6 +676,7 @@ def _send_hedged(
     filename: str,
     content_type: str,
     timeouts: Tuple[float, float],
+    keys: Iterator[str],
 ) -> _Parsed:
     """Send like ``_send``; if the upload or the response stalls, race a second attempt.
 
@@ -688,7 +716,8 @@ def _send_hedged(
                 fresh_connection=fresh,
                 on_phase=watch if index == 1 else None,
             )
-            outcome: Tuple[int, Optional[_Parsed], Optional[Exception]] = (index, _parse(response, tr, timing), None)
+            parsed = _parse(response, tr, timing, req.groq_pool, api_key)
+            outcome: Tuple[int, Optional[_Parsed], Optional[Exception]] = (index, parsed, None)
         except Exception as error:
             outcome = (index, None, error)
         finished_ms[index] = (time.monotonic() - started) * 1000
@@ -751,7 +780,9 @@ def _send_hedged(
         (time.monotonic() - started) * 1000,
         upload.size,
     )
-    launch(2, req.hedge_api_key or req.api_key, "transcription_hedge", True)
+    # Consume the backup only when launched. A fast 429 leaves it available for a retry.
+    hedge_key = next(keys, req.api_key) if req.groq_pool else req.hedge_api_key or req.api_key
+    launch(2, hedge_key, "transcription_hedge", True)
     errors: List[Exception] = []
     for _ in range(2):
         index, parsed, error = results.get()
@@ -759,7 +790,8 @@ def _send_hedged(
             return _finish(timing, parsed, None, winner=index, trigger=trigger, winner_ms=finished_ms.get(index))
         errors.append(error)
     logging.info("transcription_hedge op=%s trigger=%s winner=none", timing.operation_id, trigger)
-    raise errors[0]
+    # Only two rate limits justify another upload. Preserve any other failure.
+    raise next((error for error in errors if not isinstance(error, _RateLimited)), errors[0])
 
 
 def _finish(
@@ -771,6 +803,8 @@ def _finish(
     winner_ms: Optional[float] = None,
 ) -> _Parsed:
     """Complete the operation with the winning attempt's outcome (``trigger`` empty: no hedge ran)."""
+    if error is not None:
+        raise error
     timing.mark("transcription_response_received")
     if trigger:
         timing.notes["hedge_winner"] = winner
@@ -782,8 +816,6 @@ def _finish(
             winner,
             "?" if winner_ms is None else f"{winner_ms:.0f}",
         )
-    if error is not None:
-        raise error
     transcription, payload = parsed or ("", {})
     timing.mark("transcription_response_parsed")
     return transcription, payload
