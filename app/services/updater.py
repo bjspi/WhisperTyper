@@ -8,14 +8,14 @@ The UI layer decides what to show; this class only reports outcomes through sign
 from __future__ import annotations
 
 import logging
-from typing import Callable, List, Optional
+from typing import Callable, Iterator, List, Optional
 
 from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from app import __version__
 from app.services.gitutil import changed_paths, current_head, find_git_root, git_available, is_pristine_release
-from app.services.releases import Release, newest_release, remote_tags
+from app.services.releases import Release, newer_releases, remote_tags
 
 # The first check runs shortly after launch so startup isn't slowed; after that the watcher
 # polls until an update is found. Offline / failed checks are retried on the next tick.
@@ -43,7 +43,7 @@ class GitUpdater(QObject):
 
     #: A newer release was found (True) or the pending update was installed (False).
     availability_changed = pyqtSignal(bool)
-    #: A check finished: whether the release list could be loaded.
+    #: A check finished: whether the release list and publication status could be verified.
     checked = pyqtSignal(bool)
     #: An update finished: (succeeded, HEAD moved, git output).
     pull_finished = pyqtSignal(bool, bool, str)
@@ -79,7 +79,7 @@ class GitUpdater(QObject):
         self._timer.setInterval(UPDATE_CHECK_INTERVAL_MS)
         self._timer.timeout.connect(self._check_in_background)
         self._unpublished_retry = QTimer(self)
-        self._unpublished_retry.setSingleShot(True)
+        # Keep checking a pending release even while an older fallback is on offer.
         self._unpublished_retry.setInterval(UNPUBLISHED_RETRY_MS)
         self._unpublished_retry.timeout.connect(self._check_in_background)
 
@@ -117,29 +117,34 @@ class GitUpdater(QObject):
         elif not self.checking:
             self._start_check()
 
-    def pull(self) -> None:
-        """Fast-forward the checkout to the newest release; the result arrives via ``pull_finished``."""
+    def pull(self, release: Optional[Release] = None) -> None:
+        """Fast-forward to the confirmed release, even if a newer one appeared during the dialog."""
         # --ff-only keeps this safe as a one-click action: if the checkout has diverged (local
         # commits, changes in the way) git refuses with a clear message instead of opening a
         # blocking merge-commit editor. A checkout already past the release stays where it is.
         # A checkout that cannot fast-forward only because the release history was rewritten
         # (its files are exactly the installed release) is moved to the new release instead.
-        if self.latest is not None:
-            self._run_update(self.latest, [_fetch_tag(self.latest),
-                                           ["merge", "--ff-only", f"refs/tags/{self.latest.tag}"]],
-                             recoverable=True)
+        release = release or self.latest
+        if release is not None:
+            self._run_update(release, [_fetch_tag(release), ["merge", "--ff-only", f"refs/tags/{release.tag}"]], recoverable=True)
 
-    def force_update(self) -> None:
-        """Move the checkout to the newest release even with local changes or commits.
+    def force_update(self, release: Optional[Release] = None) -> None:
+        """Move the checkout to the confirmed release even with local changes or commits.
 
         Local changes (untracked files included, ignored ones such as the config untouched) are
         stashed first, so ``git stash list`` still has them; replaced local commits stay in the
         reflog, and the output names the previous HEAD. The result arrives via ``pull_finished``.
         """
-        if self.latest is not None:
-            self._run_update(self.latest, [_fetch_tag(self.latest),
-                                           ["stash", "push", "--include-untracked", "-m", FORCE_UPDATE_STASH_MESSAGE],
-                                           ["reset", "--hard", f"refs/tags/{self.latest.tag}"]])
+        release = release or self.latest
+        if release is not None:
+            self._run_update(
+                release,
+                [
+                    _fetch_tag(release),
+                    ["stash", "push", "--include-untracked", "-m", FORCE_UPDATE_STASH_MESSAGE],
+                    ["reset", "--hard", f"refs/tags/{release.tag}"],
+                ],
+            )
 
     def _run_update(self, release: Release, steps: List[List[str]], recoverable: bool = False) -> None:
         """Run the git commands one after another; the first failing one ends the update.
@@ -192,7 +197,7 @@ class GitUpdater(QObject):
         return process
 
     def _set_latest(self, release: Optional[Release]) -> None:
-        """Record the pending release; once one is known there is nothing more to poll for."""
+        """Stop the regular poll while an update is known. A pending tag has its own timer."""
         self.latest = release
         if release is not None:
             self._timer.stop()
@@ -242,8 +247,9 @@ class GitUpdater(QObject):
             # The pending update was installed; this process still runs the old version, which
             # the restart replaces, so only a release newer than the installed one counts now.
             self.current = self.target
-            self._set_latest(None)
-            self.start_watching()
+            if self.latest == self.current:
+                self._set_latest(None)
+                self.start_watching()
             # New requirements must be installed before the restart, or the new code cannot start.
             self.requirements_changed = bool(pre_head and new_head and changed_paths(
                 self.root or "", pre_head, new_head, ["requirements.txt"]))
@@ -274,7 +280,9 @@ class GitUpdater(QObject):
 
     def _check_in_background(self) -> None:
         """A periodic check; a failed one (offline, VPN down, …) is retried on the next tick."""
-        if not (self.root is None or self.available or self.pulling or self.checking):
+        if self.available and not self._unpublished_retry.isActive():
+            return
+        if self.root is not None and not self.pulling and not self.checking:
             self._start_check()
 
     def _start_check(self) -> None:
@@ -290,37 +298,50 @@ class GitUpdater(QObject):
             return  # handled by finished()
         process, self._check = self._check, None
         process.deleteLater()
+        self._check_failed()
+
+    def _check_failed(self) -> None:
+        """A known fallback stops regular polling, so keep retrying a failed refresh."""
         self._confirming = False
+        if self.available:
+            self._unpublished_retry.start()
         self.checked.emit(False)
 
     def _on_check_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
-        """Compare the newest release tag with the running version."""
+        """Check only versions newer than the installed or already confirmed release."""
         process, self._check = self._check, None
         output = _read_output(process) if process is not None else ""
         if exit_code != 0:
             logging.debug("Update check failed (exit=%s) and will be retried: %s", exit_code, output)
-            self.checked.emit(False)
+            self._check_failed()
             return
-        newest = newest_release(remote_tags(output))
-        logging.debug("Update check: newest release %s, running %s.", newest, __version__)
-        if newest is None or self.current is None or newest <= self.current:
+        baseline = self.latest or self.current
+        if baseline is None:
+            self._check_failed()
+            return
+        self._unpublished_retry.stop()
+        candidates = newer_releases(remote_tags(output), baseline)
+        self._check_next_release(iter(candidates))
+
+    def _check_next_release(self, candidates: Iterator[Release]) -> None:
+        """Probe one ZIP at a time until the newest published release is known."""
+        release = next(candidates, None)
+        if release is None:
+            self._confirming = False
             self.checked.emit(True)
             return
         self._confirming = True
-        self.ask_published(newest, lambda published: self._on_published(newest, published))
+        self.ask_published(release, lambda published: self._on_published(release, published, candidates))
 
-    def _on_published(self, release: Release, published: Optional[bool]) -> None:
-        """Fetch a published release's tag, so its changes can be shown before updating.
-
-        An unknown answer (GitHub unreachable while git works, e.g. behind a proxy) does not hold
-        the release back: CI passed for it in all likelihood.
-        """
-        if published is False or self.pulling:
-            self._confirming = False
-            if published is False:
-                logging.info("Release %s is tagged but not published yet.", release.tag)
-                self._unpublished_retry.start()
-            self.checked.emit(True)
+    def _on_published(self, release: Release, published: Optional[bool], candidates: Iterator[Release]) -> None:
+        """Skip missing ZIPs. A network failure cannot confirm publication or rule out an update."""
+        if self.pulling or published is None:
+            self._check_failed()
+            return
+        if not published:
+            logging.info("Release %s is tagged but not published yet.", release.tag)
+            self._unpublished_retry.start()
+            self._check_next_release(candidates)
             return
         process = self._process(lambda code, _status: self._on_tag_fetched(release, code))
         process.errorOccurred.connect(self._on_check_error)
@@ -329,12 +350,12 @@ class GitUpdater(QObject):
 
     def _on_tag_fetched(self, release: Release, exit_code: int) -> None:
         process, self._check = self._check, None
-        self._confirming = False
         output = _read_output(process) if process is not None else ""
         if exit_code != 0:
             logging.debug("Fetching %s failed (exit=%s): %s", release.tag, exit_code, output)
-            self.checked.emit(False)
+            self._check_failed()
             return
+        self._confirming = False
         self._set_latest(release)
         self.checked.emit(True)
 

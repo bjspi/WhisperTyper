@@ -51,9 +51,14 @@ class Release:
         return RELEASE_ZIP_URL.format(tag=self.tag)
 
 
-def newest_release(tags: Iterable[str]) -> Optional[Release]:
-    """The highest ``vX.Y.Z`` tag; other tags such as ``v1.0-beta`` are ignored."""
-    return max(filter(None, map(Release.from_tag, tags)), default=None)
+def newer_releases(tags: Iterable[str], current: Release) -> list[Release]:
+    """Distinct stable tags worth checking for a published ZIP, newest version first."""
+    releases = set()
+    for tag in tags:
+        release = Release.from_tag(tag)
+        if release is not None and release > current:
+            releases.add(release)
+    return sorted(releases, reverse=True)
 
 
 def remote_tags(ls_remote_output: str) -> List[str]:

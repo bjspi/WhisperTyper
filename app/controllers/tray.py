@@ -691,7 +691,7 @@ class TrayController(QObject):
         if choice != update or self.updater.pulling:
             return
         self._ctx.notifier.show(tr("update_running_message"), 0, spinner=True)
-        self.updater.pull()
+        self.updater.pull(release)
 
     def _on_update_failed_to_start(self) -> None:
         """Git vanished between the availability check and the update."""
@@ -699,11 +699,12 @@ class TrayController(QObject):
         self._update_message("update_git_missing_title", self._ctx.tr("update_git_missing_text"), message_dialog.WARNING)
 
     def _force_update(self) -> None:
-        """After an explicit confirmation, replace local changes with the newest release."""
+        """After an explicit confirmation, retry the same release that failed to install."""
         tr = self._ctx.tr
-        if self.updater.pulling or self.updater.latest is None:
+        release = self.updater.target
+        if self.updater.pulling or release is None:
             return
-        version = self.updater.latest.version
+        version = release.version
         if not message_dialog.ask(
             self._window,
             tr("update_force_title", version=version),
@@ -716,7 +717,7 @@ class TrayController(QObject):
             return
         self._update_forced = True
         self._ctx.notifier.show(tr("update_running_message"), 0, spinner=True)
-        self.updater.force_update()
+        self.updater.force_update(release)
 
     def _on_update_finished(self, succeeded: bool, changed: bool, output: str) -> None:
         """Report the update result; offer a forced update after a failure and a restart after new code."""

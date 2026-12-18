@@ -253,9 +253,11 @@ Qt crash during the theme-switch smoke test.
   historic encoding bugs (via `ftfy`), resets hotkeys polluted by captured control
   characters, and normalizes hotkey strings — all covered by tests.
 - **Self-update to release tags.** When run from a source checkout, a background
-  `git ls-remote --tags` watcher looks for a `vX.Y.Z` tag newer than `app.__version__`
-  whose GitHub release (source ZIP) is published, fetches that tag and names the version
-  in the tray entry. Updating fast-forwards to the tag (`git merge --ff-only`). If that fails
+  `git ls-remote --tags` watcher checks newer `vX.Y.Z` tags in descending version order.
+  It skips missing GitHub release ZIPs (HTTP 404) and offers the first published version
+  in the tray. A failed network check leaves the last confirmed offer intact. Pending
+  releases are checked again every five minutes, even while an older update is available.
+  Updating fast-forwards to the tag confirmed in the dialog (`git merge --ff-only`). If that fails
   because the release history was rewritten (the checkout's files are exactly the published
   tag of its version, with no local changes), it resets to the new tag without asking; after any
   other failure a forced update stashes local changes and resets to the tag. Frozen (PyInstaller) builds never see this menu entry.

@@ -121,6 +121,99 @@ def test_only_a_newer_published_release_is_offered(monkeypatch, tmp_path):
     updater._unpublished_retry.stop()
 
 
+def test_missing_newest_zip_offers_previous_release_then_rechecks_pending_tag(monkeypatch, tmp_path):
+    updater = make_updater(monkeypatch, tmp_path)
+    updater.current = Release(0, 21, 0)
+    started, probes, checks = [], [], []
+    monkeypatch.setattr(QProcess, "start", lambda self, program, arguments: started.append(arguments))
+    updater.ask_published = lambda release, answer: probes.append((release.tag, answer))
+    updater.checked.connect(checks.append)
+
+    def finish_listing():
+        updater._check = _FakeProcess(_ls_remote("v0.22.0", "v0.21.0", "v0.21.1", "v0.22.1"))
+        updater._on_check_finished(0, QProcess.ExitStatus.NormalExit)
+
+    def answer(tag, published):
+        candidate, callback = probes.pop()
+        assert candidate == tag
+        callback(published)
+
+    def finish_fetch(tag):
+        assert started[-1][-1] == f"+refs/tags/{tag}:refs/tags/{tag}"
+        updater._check = _FakeProcess("")
+        updater._on_tag_fetched(Release.from_tag(tag), 0)
+
+    finish_listing()
+    answer("v0.22.1", False)
+    assert updater.checking and not checks and not started
+    answer("v0.22.0", True)
+    assert updater.checking and not checks and not probes
+    finish_fetch("v0.22.0")
+    assert updater.latest == Release(0, 22, 0) and checks == [True]
+    assert updater._unpublished_retry.isActive()
+
+    # A still pending tag must neither hide nor re-fetch the confirmed fallback.
+    updater._unpublished_retry.timeout.emit()
+    assert started[-1][0] == "ls-remote"
+    finish_listing()
+    answer("v0.22.1", False)
+    assert not probes and updater.latest == Release(0, 22, 0) and not updater.checking
+    assert checks == [True, True] and updater._unpublished_retry.isActive()
+
+    updater._unpublished_retry.timeout.emit()
+    finish_listing()
+    answer("v0.22.1", True)
+    finish_fetch("v0.22.1")
+    assert updater.latest == Release(0, 22, 1) and checks == [True, True, True]
+    assert not updater._unpublished_retry.isActive()
+
+
+@pytest.mark.parametrize("final_answer,success", [(False, True), (None, False)])
+def test_no_confirmed_update_distinguishes_missing_zips_from_network_failure(monkeypatch, tmp_path, final_answer, success):
+    updater = make_updater(monkeypatch, tmp_path)
+    updater.current = Release(0, 21, 0)
+    checks, probes = [], []
+    updater.checked.connect(checks.append)
+
+    def probe(release, answer):
+        probes.append(release.tag)
+        answer(final_answer if release.tag == "v0.22.0" else False)
+
+    updater.ask_published = probe
+    updater._check = _FakeProcess(_ls_remote("v0.21.0", "v0.22.0", "v0.22.1", "v0.22.2"))
+    updater._on_check_finished(0, QProcess.ExitStatus.NormalExit)
+    assert probes == ["v0.22.2", "v0.22.1", "v0.22.0"]
+    assert checks == [success] and not updater.available and not updater.checking
+    assert updater._unpublished_retry.isActive()
+
+
+def test_failed_fetch_of_newly_published_tag_preserves_fallback_and_retry(monkeypatch, tmp_path):
+    updater = make_updater(monkeypatch, tmp_path)
+    updater.latest = Release(0, 22, 0)
+    updater._unpublished_retry.start()
+    updater.ask_published = lambda release, answer: answer(True)
+    monkeypatch.setattr(QProcess, "start", lambda self, program, arguments: None)
+    checks = []
+    updater.checked.connect(checks.append)
+    updater._check = _FakeProcess(_ls_remote("v0.22.1"))
+    updater._on_check_finished(0, QProcess.ExitStatus.NormalExit)
+    updater._check = _FakeProcess("offline")
+    updater._on_tag_fetched(Release(0, 22, 1), 128)
+    assert checks == [False] and not updater.checking
+    assert updater.latest == Release(0, 22, 0) and updater._unpublished_retry.isActive()
+
+
+def test_update_installs_the_version_confirmed_before_the_tray_offer_changed(monkeypatch, tmp_path):
+    updater = make_updater(monkeypatch, tmp_path)
+    monkeypatch.setattr(updater, "_start_next_step", lambda: None)
+    confirmed = Release(0, 22, 0)
+    updater.latest = Release(0, 22, 1)
+    updater.pull(confirmed)
+    assert updater.target == confirmed and updater._pending_steps[-1][-1] == "refs/tags/v0.22.0"
+    updater.force_update(confirmed)
+    assert updater.target == confirmed and updater._pending_steps[-1][-1] == "refs/tags/v0.22.0"
+
+
 def test_updates_move_the_checkout_to_the_release_tag(monkeypatch, tmp_path):
     updater = make_updater(monkeypatch, tmp_path)
     started = []

@@ -1,15 +1,16 @@
 """Release tags: parsing, ordering and the newest published version."""
 from __future__ import annotations
 
-from app.services.releases import Release, newest_release, remote_tags
+from app.services.releases import Release, newer_releases, remote_tags
 
 
 def test_release_tags_are_ordered_by_version_and_other_tags_ignored():
     assert Release.from_tag("v0.10.0") > Release.from_tag("v0.9.12")  # type: ignore[operator]
     assert Release.from_version("0.15.1") == Release(0, 15, 1)
     assert Release.from_tag("v1.0-beta") is None and Release.from_tag("0.15.1") is None
-    assert newest_release(["v0.9.12", "v0.10.0", "v0.11.0-rc1", "latest"]) == Release(0, 10, 0)
-    assert newest_release([]) is None
+    tags = ["v0.9.12", "v0.10.0", "v0.11.0-rc1", "latest", "v0.10.0", "v0.9.11", "v0.9.3"]
+    assert newer_releases(tags, Release(0, 9, 11)) == [Release(0, 10, 0), Release(0, 9, 12)]
+    assert newer_releases([], Release(0, 9, 11)) == []
 
 
 def test_release_urls_and_names():
