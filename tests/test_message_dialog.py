@@ -103,3 +103,11 @@ def test_about_dialog_names_version_and_data_folder(monkeypatch):
     values = dict(shown["facts"])
     assert __version__ in shown["title"] and values["about_fact_data"] == APP_DATA_DIR.replace("&", "&amp;")
     assert shown["actions"][0][0] == "about_open_data_folder"
+
+
+def test_picking_a_choice_closes_the_dialog_with_it():
+    dialog = MessageDialog(None, "Failed", "", [("Retry", PRIMARY)], choices=("Switch", ["Groq", "Local"]))
+    dialog.show()
+    dialog.choice_menu.actions()[1].trigger()
+    assert dialog.clicked == "Local" and not dialog.isVisible()
+    dialog.deleteLater()

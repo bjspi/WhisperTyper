@@ -115,7 +115,7 @@ This tool is designed for developers, writers, and anyone who wants to leverage 
         <img src="screenshots/app/tray-menu.jpg" alt="System tray menu with all quick actions" width="70%" />
       </a>
       <br />
-      <sub><b>🤫 System Tray</b> — The whole app lives in a tray icon: copy or re-transcribe the last recording, transcribe audio/video files, jump to the log, and update to the newest release — every entry also has a one-letter shortcut.</sub>
+      <sub><b>🤫 System Tray</b> — The whole app lives in a tray icon: copy one of the last ten transcriptions, get the original back when a prompt changed it, re-transcribe the last recording, transcribe audio/video files, jump to the log, and update to the newest release — every entry also has a one-letter shortcut.</sub>
     </td>
     <td align="center" width="50%" valign="top">
       <a href="screenshots/app/liveprompt-help.jpg" target="_blank">

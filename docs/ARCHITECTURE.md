@@ -151,6 +151,10 @@ older callbacks. The pipeline processes accepted batches FIFO, carries a batch I
 on each request and ignores duplicate completions. A dictation stays independent.
 The clipboard queue serializes selections, explicit copies and paste waits using
 Qt timers. A failed dispatch keeps the text available for Copy last transcription.
+The pipeline keeps the last ten delivered texts in memory (`TranscriptionPipeline.history`), each with the
+transcript a prompt rewrote; the tray menu copies them again. Nothing of it is written to disk.
+A failed transcription can be sent again, also after switching to another provider that is set up;
+the switch goes through the settings form like the tray's and stays in effect.
 
 Quit and restart stop new work, invalidate outstanding deliveries and poll the
 worker registry. After one two-second grace period, a warning appears and is logged. The

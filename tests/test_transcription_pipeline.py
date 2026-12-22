@@ -61,7 +61,7 @@ def test_dictation_is_inserted_while_batch_skips_failed_and_empty_files(pipeline
 
 @pytest.mark.parametrize("language", ["de", ""])
 def test_retry_uses_the_requests_language_after_the_setting_changes(pipeline, monkeypatch, language):
-    monkeypatch.setattr(pipeline_module.message_dialog, "show_dialog", lambda *_args: pipeline._ctx.tr("retry_button"))
+    monkeypatch.setattr(pipeline_module.message_dialog, "show_dialog", lambda *_args, **_kw: pipeline._ctx.tr("retry_button"))
 
     pipeline._config["input_language"] = language
     pipeline.start("dictation.wav")
@@ -89,7 +89,7 @@ def test_reverse_completion_and_changed_authorization_isolate_context(pipeline, 
         rephrasing_model="chat",
         post_rephrasing_entries=[{"kind": "instruction", "text": "do", "use_selection_context": True}],
     )
-    monkeypatch.setattr(pipeline_module.message_dialog, "show_dialog", lambda *_: pipeline._ctx.tr("retry_button"))
+    monkeypatch.setattr(pipeline_module.message_dialog, "show_dialog", lambda *_args, **_kw: pipeline._ctx.tr("retry_button"))
     workers = pipeline.workers.start
     for selection in ("A", "B", ""):
         pipeline.start("test.wav", transformation_prompt="do", instruction_selected=True, selection_context=selection)
@@ -189,3 +189,54 @@ def test_late_attempt_cannot_change_newer_diagnostics(pipeline):
     details = pipeline.recording_request(path)
     assert details["api_endpoint"] == "https://test.invalid/api"
     assert details["transcription"] == "new" and details["diagnostics"] is None
+
+
+def test_history_keeps_the_original_of_a_rephrased_text_and_the_last_one_stays_last(pipeline, monkeypatch):
+    copied = []
+    monkeypatch.setattr(pipeline_module.copykitten, "copy", copied.append)
+    pipeline._config.update(rephrasing_api_url="https://chat.example/v1", rephrasing_key_profile_id="none", rephrasing_model="chat")
+    workers = pipeline.workers.start
+    pipeline.start("one.wav", transformation_prompt="polish")
+    workers.call_args.args[0].finished.emit("raw text")
+    workers.call_args.args[0].finished.emit("polished text")
+    pipeline.start("two.wav", output_mode="clipboard")
+    workers.call_args.args[0].finished.emit("second")
+    pipeline.start_batch(["a.wav", "b.wav"])
+    for name in ("a", "b"):
+        workers.call_args.args[0].finished.emit(name)
+    assert [(entry.text, entry.original) for entry in pipeline.history] == [
+        ("a\n\nb", ""),
+        ("second", ""),
+        ("polished text", "raw text"),
+    ]
+    pipeline.copy_from_history(pipeline.history[-1].original)
+    pipeline.copy_last_transcription()
+    assert copied[-2:] == ["raw text", "a\n\nb"]
+
+
+@pytest.mark.parametrize("switched", [True, False])
+def test_a_failed_transcription_can_be_sent_to_another_ready_provider(app_context, pipeline, monkeypatch, switched):
+    groq, custom = "https://api.groq.com/openai/v1/audio/transcriptions", "https://test.invalid/api"
+    app_context.config.update(
+        transcription_custom_url=custom,
+        transcription_key_profile_id="",
+        api_key_profiles=[{"id": "g", "name": "Groq", "provider": "groq", "key": "gsk-test"},
+                          {"id": "c", "name": "Server", "provider": "custom", "key": "test"}],
+    )
+    app_context.config.update(transcription_key_profile_id="c")
+
+    def switch(provider):
+        assert provider == "groq"
+        if switched:
+            app_context.config.update(api_endpoint=groq, transcription_key_profile_id="")
+        return switched
+
+    pipeline._switch_provider = switch
+    dialog = Mock(return_value="Groq")
+    monkeypatch.setattr(pipeline_module.message_dialog, "show_dialog", dialog)
+    pipeline.start("dictation.wav", selection_context="context")
+    pipeline.workers.start.call_args.args[0].error.emit("boom", "dictation.wav")
+    assert dialog.call_args.kwargs["choices"][1] == ["Groq"]  # Neither the failed one nor OpenAI without a key.
+    assert pipeline.workers.start.call_count == (2 if switched else 1)
+    if switched:
+        assert pipeline.workers.start.call_args.args[0].request.api_endpoint == groq

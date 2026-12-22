@@ -78,7 +78,14 @@ class WhisperTyperApp(QObject):
         self.text_output = TextOutput(config, self.ctx.tr, self.ctx.notifier.show, self.permissions.warn)
         # Local transcription; runs only while enabled and needed (see LocalEngineController).
         self.local_engine = LocalEngineController(self.ctx)
-        self.pipeline = TranscriptionPipeline(self.ctx, self.text_output, self.warmup, self.workers, local_engine=self.local_engine)
+        self.pipeline = TranscriptionPipeline(
+            self.ctx,
+            self.text_output,
+            self.warmup,
+            self.workers,
+            local_engine=self.local_engine,
+            switch_provider=lambda provider: self.settings.select_transcription_provider(provider),
+        )
         # Preload short sound effects & prepare reusable output streams for low latency.
         self.sound_player = SoundPlayer(resource_path)
         # Turned off, no output stream is opened (and on Windows no keepalive runs).

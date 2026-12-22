@@ -8,7 +8,7 @@ provider shows the URL field and the key selector.
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
 
 from PyQt6.QtCore import QSignalBlocker, Qt
@@ -27,6 +27,7 @@ from app.core.api_keys import (
     masked_api_key,
     provider_endpoint,
     provider_for_url,
+    provider_label,
     rephrasing_configured,
     rephrasing_enabled,
     resolve_key_profile,
@@ -60,15 +61,6 @@ def _origin(url: str) -> str:
     except ValueError:
         pass
     return ""
-
-
-def provider_label(tr: Callable[[str], str], provider: str) -> str:
-    """Display name of a provider; only the generic 'Custom', 'Local' and 'Off' entries are translated."""
-    if provider == LOCAL_PROVIDER:
-        return tr("provider_local")
-    if provider == REPHRASING_OFF:
-        return tr("provider_off")
-    return tr("api_key_custom_provider") if provider == "custom" else PROVIDER_NAMES[provider]
 
 
 class _TaskWidgets(NamedTuple):

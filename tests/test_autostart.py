@@ -67,7 +67,7 @@ def tray(qapp, tmp_path, monkeypatch, delete_windows_after_test):
         QtWidgets.QWidget(),
         settings,
         recording=Mock(is_recording=False),
-        pipeline=Mock(),
+        pipeline=Mock(history=[]),
         files=Mock(log_file_exists=Mock(return_value=True)),
         restart=Mock(),
         quit_app=Mock(),

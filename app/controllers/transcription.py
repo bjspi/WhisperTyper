@@ -27,11 +27,14 @@ from app.controllers.warmup import WarmupScheduler
 from app.controllers.workers import WorkerThreads
 from app.core.api_keys import (
     LOCAL_PROVIDER,
+    PROVIDER_NAMES,
     provider_for_url,
+    provider_label,
     rephrasing_configured,
     same_transcription_keys,
     selected_api_key,
     transcription_configured,
+    transcription_provider_ready,
 )
 from app.core.audio_formats import is_video_file, needs_audio_normalization
 from app.core.constants import LANGUAGES
@@ -58,6 +61,8 @@ from app.ui.durations import (
 
 #: The result note turns yellow below this share of the quality fallback threshold (-0.35 at -0.5).
 _WARN_SHARE = 0.7
+#: How many delivered transcriptions the tray menu offers again.
+_HISTORY_SIZE = 10
 
 
 def _export_endpoint(url: str) -> str:
@@ -85,6 +90,16 @@ class Delivery:
     rules: Replacements
 
 
+@dataclass(frozen=True, repr=False)
+class HistoryEntry:
+    """A delivered transcription; kept in memory only."""
+
+    text: str
+    #: The transcript before a prompt rewrote it; empty when the text is the transcript.
+    original: str
+    time: datetime
+
+
 @dataclass
 class Batch:
     """One file selection, consumed sequentially by the GUI thread."""
@@ -106,13 +121,17 @@ class TranscriptionPipeline:
         warmup: WarmupScheduler,
         workers: WorkerThreads,
         local_engine: Optional[LocalEngineController] = None,
+        switch_provider: Optional[Callable[[str], bool]] = None,
     ) -> None:
         """Requests share the warm HTTP pool (``warmup``) and the thread registry (``workers``).
 
         ``local_engine`` serves the "Local" provider; without it that provider reports an error.
+        ``switch_provider`` changes and saves the transcription provider (False when it did not happen);
+        a failed transcription offers it.
         """
         self._ctx = ctx
         self._local_engine = local_engine
+        self._switch_provider = switch_provider
         self._config = ctx.config
         self._notifier = ctx.notifier
         self._output = output
@@ -121,6 +140,8 @@ class TranscriptionPipeline:
         self.closing = False
         #: Final text of the latest delivered transcription (tray copy action, double-click).
         self.last_transcription = ""
+        #: The latest delivered transcriptions, newest first.
+        self.history: deque[HistoryEntry] = deque(maxlen=_HISTORY_SIZE)
         #: Sent form fields and raw result of the latest request per retained recording, for
         #: "mark last recording as bad"; entries go with their pruned files.
         self._recording_requests: Dict[str, Dict[str, Any]] = {}
@@ -193,6 +214,7 @@ class TranscriptionPipeline:
                 self._batches.clear()
                 if current.results:
                     text = "\n\n".join(current.results)
+                    self._remember(text)
 
                     def copy_partial() -> None:
                         self.copy_result(text)
@@ -433,24 +455,38 @@ class TranscriptionPipeline:
 
         tr = self._ctx.tr
         retry = tr("retry_button")
-        if (
-            message_dialog.show_dialog(
-                None,
-                tr("transcription_error_title"),
-                tr("transcription_error_text", error_message=error_message, audio_file_path=audio_file_path),
-                [(tr("dialog_close_button"), message_dialog.SECONDARY), (retry, message_dialog.PRIMARY)],
-                message_dialog.ERROR,
-            )
-            == retry
-        ):
-            self.start(
-                audio_file_path,
-                output_mode=delivery.mode,
-                transformation_prompt=delivery.prompt,
-                timing=OperationTiming("retry"),
-                language=delivery.language,
-                retry=delivery,
-            )
+        others = {provider_label(tr, provider): provider for provider in self._other_providers()}
+        clicked = message_dialog.show_dialog(
+            None,
+            tr("transcription_error_title"),
+            tr("transcription_error_text", error_message=error_message, audio_file_path=audio_file_path),
+            [(tr("dialog_close_button"), message_dialog.SECONDARY), (retry, message_dialog.PRIMARY)],
+            message_dialog.ERROR,
+            choices=(tr("switch_provider_button"), list(others)) if others else None,
+        )
+        if clicked in others:
+            if self._switch_provider is None or not self._switch_provider(others[clicked]):
+                return
+        elif clicked != retry:
+            return
+        self.start(
+            audio_file_path,
+            output_mode=delivery.mode,
+            transformation_prompt=delivery.prompt,
+            timing=OperationTiming("retry"),
+            language=delivery.language,
+            retry=delivery,
+        )
+
+    def _other_providers(self) -> List[str]:
+        """The providers a failed transcription can be sent to instead, without any further setup."""
+        if self._switch_provider is None:
+            return []
+        current = provider_for_url(self._config.get("api_endpoint", ""))
+        ready = [provider for provider in PROVIDER_NAMES if transcription_provider_ready(self._config, provider)]
+        if self._local_engine is not None and not self._local_engine.problem():
+            ready.append(LOCAL_PROVIDER)
+        return [provider for provider in ready if provider != current]
 
     # --- Rephrasing ----------------------------------------------------------------------
     def start_rephrasing(
@@ -542,7 +578,7 @@ class TranscriptionPipeline:
             plan.context,
             timing,
             on_finished=lambda text, operation: self.finalize_output(
-                text, spinner_active=True, output_mode=output_mode, timing=operation, batch=batch
+                text, spinner_active=True, output_mode=output_mode, timing=operation, batch=batch, original=original_text
             ),
             # An empty answer is no hard failure: deliver the raw text and let finalize end the spinner.
             on_empty=lambda operation: deliver_original(True, operation),
@@ -559,6 +595,7 @@ class TranscriptionPipeline:
         timing: OperationTiming = NO_TIMING,
         outcome: str = "ok",
         batch: Optional[int] = None,
+        original: str = "",
     ) -> None:
         """Deliver the final text (insert or clipboard) and end the spinner balloon.
 
@@ -570,6 +607,7 @@ class TranscriptionPipeline:
             timing: The operation whose text is being delivered.
             outcome: Distinguishes normal completion from a rephrasing fallback.
             batch: The batch the text belongs to, if any; its files are collected, not delivered.
+            original: The transcript a prompt turned into ``text``, if one did.
         """
         if batch is not None and not self._in_batch(batch):
             return
@@ -579,7 +617,7 @@ class TranscriptionPipeline:
             timing.finish("batch_buffered")
             self._advance_batch(text)
             return
-        self.last_transcription = text
+        self._remember(text, original)
         timing.mark("output_start")
 
         def delivered(success: bool) -> None:
@@ -599,6 +637,15 @@ class TranscriptionPipeline:
     def copy_result(self, text: str, timing: OperationTiming = NO_TIMING) -> bool:
         """Keep the text available for an explicit retry when another app owns the clipboard."""
         self.last_transcription = text
+        return self._write_clipboard(text, timing)
+
+    def _remember(self, text: str, original: str = "") -> None:
+        """Offer ``text`` again in the tray menu."""
+        self.last_transcription = text
+        self.history.appendleft(HistoryEntry(text, original if original != text else "", datetime.now()))
+
+    def _write_clipboard(self, text: str, timing: OperationTiming = NO_TIMING) -> bool:
+        """Copy ``text``; a clipboard held by another app is reported in a balloon."""
         try:
             with timing.span("clipboard_write"):
                 copykitten.copy(text)
@@ -641,11 +688,17 @@ class TranscriptionPipeline:
         if not self.last_transcription:
             self._notifier.show(self._ctx.tr("no_transcription_to_copy_message"), BALLOON_SHORT_MS)
             return
-        text = self.last_transcription
+        self._copy_again(self.last_transcription, "transcription_copied_message")
 
+    def copy_from_history(self, text: str) -> None:
+        """Copy an earlier text (or an original transcript); the last transcription stays the last one."""
+        if not self.closing:
+            self._copy_again(text, "text_copied_message")
+
+    def _copy_again(self, text: str, message_key: str) -> None:
         def copy() -> None:
-            if self.copy_result(text):
-                self._notifier.show(self._ctx.tr("transcription_copied_message"), BALLOON_SHORT_MS)
+            if self._write_clipboard(text):
+                self._notifier.show(self._ctx.tr(message_key), BALLOON_SHORT_MS)
 
         self._output.enqueue_copy(copy)
 
@@ -690,12 +743,15 @@ class TranscriptionPipeline:
         self._batches.popleft()
         if not current.results:
             self._notifier.show(self._ctx.tr("no_speech_recognized_message"), BALLOON_INFO_MS)
-        elif self.copy_result("\n\n".join(current.results)):
-            self._notifier.show(
-                self._ctx.tr("batch_transcribe_done_message", done=len(current.results), total=len(current.paths)),
-                BALLOON_NOTICE_MS,
-                check=True,
-            )
+        else:
+            text = "\n\n".join(current.results)
+            self._remember(text)
+            if self._write_clipboard(text):
+                self._notifier.show(
+                    self._ctx.tr("batch_transcribe_done_message", done=len(current.results), total=len(current.paths)),
+                    BALLOON_NOTICE_MS,
+                    check=True,
+                )
 
         if self._batches:
             self._transcribe_next_in_batch()

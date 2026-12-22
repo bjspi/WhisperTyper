@@ -23,6 +23,7 @@ from app.core.api_keys import (
     LOCAL_PROVIDER,
     PROVIDER_NAMES,
     provider_for_url,
+    provider_label,
     rephrasing_enabled,
     transcription_configured,
     transcription_provider_ready,
@@ -32,6 +33,7 @@ from app.core.constants import APP_DATA_DIR
 from app.core.env import is_MACOS
 from app.core.expert_mode import expert_mode_shown
 from app.core.hotkeys import pretty_hotkey
+from app.core.textutil import shorten
 from app.local_engine.supervisor import OFF, READY, EngineStatus
 from app.platform import autostart
 from app.platform.installation import REQUIREMENTS_FILE, repair_command
@@ -48,7 +50,6 @@ from app.ui.file_transcription import SplitFile, ask_language
 from app.ui.line_icons import line_icon
 from app.ui.local_engine_tab import status_text
 from app.ui.package_install import install_requirements
-from app.ui.settings.api_page import provider_label
 from app.ui.tray_icons import app_icon, recording_level_icon, tray_icon
 from app.ui.tray_menu import BadgeTrayMenu
 
@@ -60,6 +61,7 @@ _ENTRY_ICONS = {
     "menu_file_open_config": "file",
     "tray_edit_transformations_action": "sparkles",
     "tray_copy_action": "copy",
+    "tray_copy_original_action": "pen",
     "tray_retranscribe_action": "refresh",
     "tray_transcribe_file_action": "folder",
     "tray_play_action": "play",
@@ -76,6 +78,9 @@ _ENTRY_ICONS = {
 _SWITCH_ON_ICON = "check"
 #: The line icon of the transcription provider submenu.
 _PROVIDER_MENU_ICON = "globe"
+#: The line icon of the submenu with the latest transcriptions, and how much of each text it shows.
+_HISTORY_MENU_ICON = "history"
+_HISTORY_TEXT_CHARS = 60
 
 
 class SettingsWindowLike(Protocol):
@@ -290,6 +295,8 @@ class TrayController(QObject):
         self.autostart_action = self._add_autostart_switch(tray_menu) if autostart.supported() else None
         tray_menu.addSeparator()
         add("tray_copy_action", "c", self._pipeline.copy_last_transcription)
+        self.copy_original_action = add("tray_copy_original_action", "i", self._copy_last_original)
+        self._build_history_menu(tray_menu)
         self.retranscribe_action = add("tray_retranscribe_action", "r", self.retranscribe_last_recording)
         add("tray_transcribe_file_action", "f", self.transcribe_audio_files)
         self.play_action = add("tray_play_action", "m", self._files.play_latest_recording)
@@ -341,9 +348,41 @@ class TrayController(QObject):
         _offer(self.open_config_action, expert)
         _offer(self.github_action, expert)
         _offer(self.transformations_action, rephrasing_enabled(self._ctx.config))
+        history = self._pipeline.history
+        _offer(self.copy_original_action, bool(history and history[0].original))
+        self._refresh_history_menu()
         self._refresh_autostart_switch()
         self._refresh_provider_menu()
         self._refresh_local_menu()
+
+    # --- Latest transcriptions -------------------------------------------------------------
+    def _build_history_menu(self, tray_menu: BadgeTrayMenu) -> None:
+        """The submenu that copies one of the latest transcriptions again."""
+        menu = BadgeTrayMenu(tray_menu, self._settings.theme_palette)  # deleted with the tray menu
+        menu.setTitle(self._ctx.tr("tray_history_menu"))
+        menu.setIcon(line_icon(_HISTORY_MENU_ICON, self._menu_icon_color()))
+        self._history_menu = menu
+        action = tray_menu.addMenu(menu)
+        assert action is not None
+        tray_menu.register_badge("h", action)
+        self._history_menu_action = action
+
+    def _refresh_history_menu(self) -> None:
+        """List the latest transcriptions, newest first; greyed out before the first one."""
+        history = self._pipeline.history
+        _offer(self._history_menu_action, True, bool(history))
+        self._history_menu.clear()
+        for entry in history:
+            preview = shorten(entry.text, _HISTORY_TEXT_CHARS).replace("&", "&&")  # a single & marks a menu shortcut
+            action = self._history_menu.addAction(f"{entry.time:%H:%M}   {preview}")
+            assert action is not None
+            action.triggered.connect(lambda _checked=False, text=entry.text: self._pipeline.copy_from_history(text))
+
+    def _copy_last_original(self) -> None:
+        """Copy the last transcription as it was before a prompt rewrote it."""
+        history = self._pipeline.history
+        if history and history[0].original:
+            self._pipeline.copy_from_history(history[0].original)
 
     # --- Start at login --------------------------------------------------------------------
     def _add_autostart_switch(self, tray_menu: BadgeTrayMenu) -> QAction:

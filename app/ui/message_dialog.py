@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -42,6 +43,8 @@ DANGER = "danger"
 Button = Tuple[str, str]
 #: (caption, handler) of a button that acts without closing the dialog (e.g. "Open folder").
 Action = Tuple[str, Callable[[], None]]
+#: (caption, entries) of a button that unfolds a menu; picking an entry closes the dialog like a button.
+Choices = Tuple[str, Sequence[str]]
 #: (label, value) rows of a facts card; values are rich text, so links open.
 Fact = Tuple[str, str]
 
@@ -86,6 +89,10 @@ QPushButton#detailsToggle {
     background: transparent; border: none; padding: 7px 4px; min-width: 0; color: %(accent)s;
 }
 QPushButton#detailsToggle:hover { color: %(accent_hover)s; text-decoration: underline; }
+QPushButton::menu-indicator { image: none; width: 0; }
+QMenu { background: %(menu_bg)s; color: %(text)s; border: 1px solid %(menu_border)s; padding: 4px; font-size: 13px; }
+QMenu::item { padding: 7px 28px 7px 18px; border-radius: 4px; }
+QMenu::item:selected { background: %(menu_selected)s; }
 QProgressBar#messageProgress {
     background: %(panel2)s; border: 1px solid %(border)s; border-radius: 3px; max-height: 6px;
 }
@@ -120,11 +127,12 @@ class MessageDialog(QDialog):
                  kind: Tuple[str, str] = INFO, details: str = "",
                  details_captions: Optional[Tuple[str, str]] = None, window_title: str = "",
                  icon: Optional[QIcon] = None, facts: Sequence[Fact] = (),
-                 actions: Sequence[Action] = ()) -> None:
+                 actions: Sequence[Action] = (), choices: Optional[Choices] = None) -> None:
         """Build the dialog; ``details_captions`` (show, hide) fold the details behind a toggle.
 
         ``icon`` replaces the tinted line icon (e.g. the app logo), ``facts`` adds a card of label/value
         rows below the text and ``actions`` are buttons at the left of the bar that keep the dialog open.
+        ``choices`` adds a menu button there; ``clicked`` is then the picked entry.
         """
         super().__init__(parent)
         self.setObjectName("messageDialog")
@@ -216,6 +224,16 @@ class MessageDialog(QDialog):
             action.setCursor(Qt.CursorShape.PointingHandCursor)
             action.clicked.connect(lambda _checked=False, handler=handler: handler())
             bar.addWidget(action)
+        self.choice_menu: Optional[QMenu] = None
+        if choices is not None:
+            menu_button = QPushButton(f"{choices[0]} \u25be", footer)
+            menu_button.setAutoDefault(False)
+            menu_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.choice_menu = QMenu(menu_button)
+            for entry in choices[1]:
+                self.choice_menu.addAction(entry, lambda entry=entry: self._choose(entry))
+            menu_button.setMenu(self.choice_menu)
+            bar.addWidget(menu_button)
         bar.addStretch(1)
         self.buttons: List[QPushButton] = []
         for caption, style in buttons:
@@ -294,10 +312,10 @@ def show_dialog(parent: Optional[QWidget], title: str, text: str, buttons: Seque
                 kind: Tuple[str, str] = INFO, details: str = "",
                 details_captions: Optional[Tuple[str, str]] = None, window_title: str = "",
                 icon: Optional[QIcon] = None, facts: Sequence[Fact] = (),
-                actions: Sequence[Action] = ()) -> Optional[str]:
-    """Show a message dialog; the clicked button's caption, or None when it was closed."""
+                actions: Sequence[Action] = (), choices: Optional[Choices] = None) -> Optional[str]:
+    """Show a message dialog; the caption of the clicked button or picked choice, or None when it was closed."""
     dialog = MessageDialog(parent, title, text, buttons, kind, details, details_captions, window_title,
-                           icon, facts, actions)
+                           icon, facts, actions, choices)
     dialog.exec()
     clicked = dialog.clicked
     dialog.deleteLater()

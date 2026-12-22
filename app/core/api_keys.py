@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 import uuid
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 #: Per task: effective endpoint field, explicit key-profile field, legacy inline key field.
@@ -33,6 +33,15 @@ LOCAL_ENDPOINT = "local://engine/v1/audio/transcriptions"
 REPHRASING_OFF = "off"
 #: Providers of the transcription selector (the local engine only transcribes).
 TRANSCRIPTION_PROVIDERS = (*PROVIDER_NAMES, LOCAL_PROVIDER)
+
+
+def provider_label(tr: Callable[[str], str], provider: str) -> str:
+    """Display name of a provider; only the generic 'Custom', 'Local' and 'Off' entries are translated."""
+    if provider == LOCAL_PROVIDER:
+        return tr("provider_local")
+    if provider == REPHRASING_OFF:
+        return tr("provider_off")
+    return tr("api_key_custom_provider") if provider == "custom" else PROVIDER_NAMES[provider]
 
 
 def masked_api_key(key: str) -> str:

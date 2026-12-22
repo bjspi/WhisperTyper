@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -13,6 +14,7 @@ from app.audio.store import RecordingStore  # noqa: E402
 from app.context import AppContext  # noqa: E402
 from app.controllers import tray as tray_module  # noqa: E402
 from app.controllers.local_engine import LOCAL_ENGINE_SUPPORTED  # noqa: E402
+from app.controllers.transcription import HistoryEntry  # noqa: E402
 from app.core.config_store import ConfigStore  # noqa: E402
 from app.core.expert_mode import expert_mode_shown  # noqa: E402
 from app.core.hotkeys import normalize_hotkey_string  # noqa: E402
@@ -33,7 +35,7 @@ def _make_tray(tmp_path, monkeypatch, *, expert_mode, **config):
         QtWidgets.QWidget(),
         settings,
         recording=Mock(is_recording=False),
-        pipeline=Mock(),
+        pipeline=Mock(history=[]),
         files=Mock(log_file_exists=Mock(return_value=True)),
         restart=Mock(),
         quit_app=Mock(),
@@ -110,3 +112,17 @@ def test_rebuilding_the_tray_deletes_the_old_submenus(tmp_path, monkeypatch, qap
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
     assert sip.isdeleted(old_submenu)
     controller.hide()
+
+
+def test_the_tray_copies_earlier_transcriptions_and_the_original_of_the_last(qapp, tmp_path, monkeypatch):
+    controller = _make_tray(tmp_path, monkeypatch, expert_mode=False)
+    assert not controller._history_menu_action.isEnabled() and not controller.copy_original_action.isVisible()
+    at = datetime(2026, 1, 2, 9, 5)
+    controller._pipeline.history = [HistoryEntry("polished", "raw", at), HistoryEntry("Q & A\nlong " + "x" * 200, "", at)]
+    controller.tray_menu.aboutToShow.emit()
+    older = controller._history_menu.actions()[1]
+    assert older.text().startswith("09:05   Q && A long")
+    older.trigger()
+    controller._pipeline.copy_from_history.assert_called_with(controller._pipeline.history[1].text)
+    controller.copy_original_action.trigger()
+    controller._pipeline.copy_from_history.assert_called_with("raw")
