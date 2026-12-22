@@ -57,6 +57,7 @@ class MicrophoneInput:
         self._audio: Optional[pyaudio.PyAudio] = None
         self._stream: Any = None
         self._fallback_notified: Optional[str] = None
+        #: Rate of the last opened stream; a failed reopen keeps it, because it describes the audio recorded so far.
         self.samplerate = samplerate
         self.device_index: Optional[int] = None
         self.device_name = ""
@@ -132,7 +133,6 @@ class MicrophoneInput:
             self._report_fallback(candidate, failed)
             return self._stream
 
-        self.samplerate = self.target_samplerate
         self.device_index = None
         self.device_name = ""
         self.terminate()
@@ -499,8 +499,9 @@ class OnDemandCapture:
     def __init__(self, mic: MicrophoneInput, *, on_block: Callable[[bytes], None],
                  on_failure: Callable[[], None],
                  on_recording_audio: Optional[Callable[[], None]] = None) -> None:
-        """Bind the microphone, the level-meter callback and the open-failure handler.
+        """Bind the microphone, the level-meter callback and the failure handler.
 
+        ``on_failure`` is called (reader thread) when the stream cannot be opened or breaks off mid-recording.
         ``on_recording_audio`` is called once per recording (reader thread) with the first block.
         """
         self._mic = mic
@@ -579,11 +580,13 @@ class OnDemandCapture:
                 f"(index={self._mic.device_index}, rate={self._mic.samplerate} Hz)."
             )
         timing.mark("first_read_start")
+        broke_off = False
         while self._recording:
             try:
                 data = stream.read(self._mic.chunk_size, exception_on_overflow=False)
             except Exception as e:
                 logging.error(f"Error while reading audio stream: {e}")
+                broke_off = self._recording
                 break
             self._on_block(data)
             if self._paused:
@@ -596,3 +599,5 @@ class OnDemandCapture:
                     self._on_recording_audio()
         self._mic.close()
         logging.info("Audio recording thread finished.")
+        if broke_off:
+            self._on_failure()

@@ -85,3 +85,22 @@ def test_windows_keepalive_writes_short_silence(player, monkeypatch):
     count = len(stream.writes)
     time.sleep(0.05)
     assert len(stream.writes) == count  # Stopped with close().
+
+
+def test_a_failed_output_device_is_reopened_for_the_next_sound(player):
+    player.preload(["beep.wav"])
+    broken = FakePyAudio.opened[0]
+
+    def fail(_data):
+        broken.wrote.set()
+        raise OSError("device unplugged")
+
+    broken.write = fail
+    player.play("beep.wav")
+    assert broken.wrote.wait(5)
+    player.play("beep.wav")  # Waits for the first one's lock.
+    deadline = time.monotonic() + 5
+    while len(FakePyAudio.opened) < 2 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert broken.closed
+    assert FakePyAudio.opened[1].wrote.wait(5)

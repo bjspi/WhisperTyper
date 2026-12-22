@@ -412,6 +412,60 @@ def test_failed_stream_open_ends_the_recording_on_the_gui_thread(recording, monk
     recording._notifier.show.assert_called_with(recording._ctx.tr("no_microphone_signal_message"), recording_module.BALLOON_INFO_MS)
 
 
+class UnpluggedMicrophone(FakeMicrophone):
+    """Delivers a few blocks, then every read fails like after unplugging the device."""
+
+    device_name = "USB"
+    device_index = 1
+
+    def open(self, _timing=None):
+        class Unplugged(FakeStream):
+            blocks = 3
+
+            def read(self, frames, **kwargs):
+                if not self.blocks:
+                    raise OSError("device unplugged")
+                self.blocks -= 1
+                return super().read(frames, **kwargs)
+
+        return Unplugged()
+
+
+def test_a_microphone_failing_mid_take_hands_over_the_audio_recorded_so_far(recording, monkeypatch):
+    recording._config.update(windows_keep_mic_hot=False)
+    monkeypatch.setattr(recording_module.macos_recorder, "available", lambda: False)
+    monkeypatch.setattr(recording_module.RecordingPromptOverlay, "show", lambda self: None)
+    recording.on_demand = OnDemandCapture(
+        UnpluggedMicrophone(),
+        on_block=recording._update_latest_audio_level,
+        on_failure=recording._on_capture_open_failed,
+        on_recording_audio=recording._report_recording_audio,
+    )
+    stopped = Mock(wraps=recording.on_demand.stop_recording)
+    monkeypatch.setattr(recording.on_demand, "stop_recording", stopped)
+
+    recording.toggle()
+    wait_until(lambda: not recording.is_recording)
+
+    stopped.assert_called_once()  # Stopped and submitted, not cancelled.
+    assert b"".join(recording.on_demand._frames) == TONE * 3
+    recording._pipeline.workers.submit.assert_called_once()
+
+
+def test_a_microphone_picked_during_a_take_is_opened_after_it(recording, monkeypatch):
+    recording._config.update(windows_keep_mic_hot=True)
+    monkeypatch.setattr(recording_module, "is_WINDOWS", True)
+    recording.hot_mic = Mock(running=True, stop=Mock(return_value=True))
+    recording.hot_mic.stop_recording.return_value = lambda: [TONE]
+
+    recording.toggle()
+    recording.apply_input_device_selection()
+    recording.hot_mic.stop.assert_not_called()  # The running take keeps its stream.
+
+    recording.toggle()
+    recording.hot_mic.stop.assert_called_once()  # The next open uses the new device.
+
+
 def test_blocked_preflight_keeps_qt_responsive_and_cancellation_suppresses_dialog(qapp, app_context, monkeypatch):
     from types import SimpleNamespace
 

@@ -15,8 +15,12 @@ from app.core.timing import NO_TIMING, OperationTiming
 from app.services import paste_diagnostics
 from app.services.clipboard import ClipboardSnapshot
 from app.services.key_simulation import simulate_shortcut
-from app.services.windows_text_input import send_unicode_text
+from app.services.windows_text_input import send_unicode_text, shortcut_modifiers_held
 from app.ui.durations import BALLOON_LONG_MS
+
+#: How long a simulated shortcut waits for the user to let go of Shift, Alt and Win, and how often it looks.
+_MODIFIER_WAIT_S = 2.0
+_MODIFIER_POLL_S = 0.02
 
 
 class TextOutput(QObject):
@@ -154,6 +158,20 @@ class TextOutput(QObject):
         except Exception as e:
             logging.error("Failed to restore delayed clipboard state error=%s", type(e).__name__)
 
+    @staticmethod
+    def _wait_for_modifier_release(valid: Optional[Callable[[], bool]] = None) -> Generator[float, None, bool]:
+        """Wait while a held key would change the shortcut (Ctrl+Shift+C instead of Ctrl+C); False if it stays held.
+
+        The hotkey that asked for the text is usually still pressed. ``valid`` ends the wait early.
+        """
+        for _ in range(round(_MODIFIER_WAIT_S / _MODIFIER_POLL_S)):
+            if not shortcut_modifiers_held():
+                return True
+            if valid is not None and not valid():
+                return False
+            yield _MODIFIER_POLL_S
+        return not shortcut_modifiers_held()
+
     def get_selected_text(
         self, done: Callable[[str], None], select_all_first: bool = False, *, valid: Optional[Callable[[], bool]] = None
     ) -> None:
@@ -166,6 +184,13 @@ class TextOutput(QObject):
         if valid is not None and not valid():
             return
         self._warn_permission("accessibility")
+        released = yield from self._wait_for_modifier_release(valid)
+        if valid is not None and not valid():
+            return
+        if not released:
+            logging.warning("Selection not read: a modifier key stays held.")
+            done("")
+            return
         selected_text = ""
         snapshot: Optional[ClipboardSnapshot] = None
         try:
@@ -278,6 +303,7 @@ class TextOutput(QObject):
         """Paste through the clipboard, which handles every character reliably."""
         # Ensure the user is prompted for permissions on macOS before trying to paste.
         self._warn_permission("accessibility")
+        yield from self._wait_for_modifier_release()
 
         fast_paste = self._fast_paste_enabled()
         diagnostics = self._paste_diagnostics_enabled()

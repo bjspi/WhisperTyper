@@ -252,6 +252,9 @@ class HotkeyController(QObject):
                     if not self._recording.is_recording:
                         self._recording.push_to_talk_active = True
                         self.action_triggered.emit(binding["action"], detected_ns)
+                    elif not self._recording.push_to_talk_active:
+                        # Started before push-to-talk was switched on: no key-up will ever stop it.
+                        self.action_triggered.emit("stop_transcription", detected_ns)
                 else:
                     self.action_triggered.emit(binding["action"], detected_ns)
                 if binding["action"] == "transcription":
@@ -304,6 +307,7 @@ class HotkeyController(QObject):
 
     def start_capture(self, target: QLineEdit, button: QPushButton) -> None:
         """Record the next key combination into ``target``; ``button`` shows the listening state."""
+        self.cancel_capture()  # the other "Set hotkey" button may still be listening
         self._permissions.warn('input_monitoring')
         self._capture_widget = target
         self._capture_button = button
@@ -359,6 +363,8 @@ class HotkeyController(QObject):
 
     def _on_capture_release(self, _key: Any) -> None:
         """Pynput capture callback (listener thread): finalize the capture via signals."""
+        if not self._captured_keys:
+            return  # a key held since before the capture: finishing now would clear the hotkey
         if self._capture_listener:
             self._capture_listener.stop()
             self._capture_listener = None

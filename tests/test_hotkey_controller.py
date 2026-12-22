@@ -109,3 +109,31 @@ def test_macos_capture_records_a_chord_until_the_first_release(qapp, monkeypatch
     send(QEvent.Type.KeyRelease, Qt.Key.Key_F7)
     assert not hk.capturing
     assert hotkeys.normalize_hotkey_string(field.text()) in ("<f6>+<f7>", "<f7>+<f6>")
+
+
+def test_setting_the_second_hotkey_ends_the_capture_of_the_first(qapp, monkeypatch):
+    hk = controller()
+    monkeypatch.setattr(hotkey_controller, "is_MACOS", False)
+    monkeypatch.setattr(hk, "restart", Mock())
+    listeners = []
+    monkeypatch.setattr(hotkey_controller.keyboard, "Listener", lambda **_kw: listeners.append(Mock()) or listeners[-1])
+    first, second = QtWidgets.QPushButton("Set"), QtWidgets.QPushButton("Set")
+    field = QtWidgets.QLineEdit("<f9>")
+
+    hk.start_capture(QtWidgets.QLineEdit(), first)
+    hk.start_capture(field, second)
+    assert first.isEnabled() and not second.isEnabled()
+    listeners[0].stop.assert_called_once()
+
+    hk._on_capture_release(pynput_key("ctrl"))  # Held since before the click: not a hotkey yet.
+    assert hk.capturing and field.text() == "<f9>"
+
+
+def test_push_to_talk_switched_on_mid_recording_can_still_stop_it(qapp):
+    hk = controller({"push_to_talk": True})
+    hk._recording.is_recording = True
+    actions = []
+    hk.action_triggered.connect(lambda action, _ns: actions.append(action))
+    hk._on_press(pynput_key("ctrl"))
+    hk._on_press(pynput_key("f8"))
+    assert actions == ["stop_transcription"]

@@ -118,6 +118,17 @@ class SoundPlayer:
                         stream.write(b"\x00" * (int(rate * _KEEPALIVE_SILENCE_S) * sampwidth * channels))
                     except Exception as e:
                         logging.debug(f"Sound keepalive write failed: {e}")
+                        self._discard_stream((sampwidth, channels, rate))
+
+    def _discard_stream(self, key: tuple) -> None:
+        """Drop a stream whose output device failed (unplugged headset); the next sound opens a new one."""
+        stream = self._streams.pop(key, None)
+        if stream is None:
+            return
+        try:
+            stream.close()
+        except Exception as e:
+            logging.debug(f"Closing a failed output stream raised: {e}")
 
     def _get_stream(self, sampwidth: int, channels: int, rate: int) -> Optional[Any]:
         key = (sampwidth, channels, rate)
@@ -172,6 +183,7 @@ class SoundPlayer:
                     stream.write(frames)
                 except Exception as e:
                     logging.error(f"Playback error for '{filename}': {e}")
+                    self._discard_stream((sampwidth, channels, rate))
 
         threading.Thread(target=_play_cached, daemon=True).start()
 

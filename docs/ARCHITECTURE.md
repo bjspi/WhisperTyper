@@ -39,7 +39,7 @@ flowchart TB
 
     subgraph ui ["UI (app/ui/)"]
         SET["settings/ — SettingsWindow + pages, bindings, texts"]
-        UIW["theme · tooltip · floating_buttons · connection_tester · api_keys<br/>replacements · transformations_tab · tray_menu · tray_icons · line_icons · macos_icons · durations"]
+        UIW["theme · tooltip · cursor_placement · floating_buttons · connection_tester · api_keys<br/>replacements · transformations_tab · tray_menu · tray_icons · line_icons · macos_icons · durations"]
     end
 
     subgraph services ["Services (app/services/) — I/O, workers, external tools"]

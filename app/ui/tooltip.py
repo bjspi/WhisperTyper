@@ -4,11 +4,15 @@ from __future__ import annotations
 import html
 from typing import Optional
 
-from PyQt6.QtCore import QPoint, Qt, QTimer
-from PyQt6.QtGui import QCloseEvent, QCursor
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import QApplication, QLabel, QWidget
 
 from app.ui import theme
+from app.ui.cursor_placement import position_near_cursor
+
+#: A longer message (e.g. an API error) wraps at this width.
+_MAX_WIDTH = 640
 
 
 class MouseFollowerTooltip(QWidget):
@@ -127,7 +131,12 @@ class MouseFollowerTooltip(QWidget):
         else:
             self.label.setTextFormat(Qt.TextFormat.PlainText)
             self.label.setText(self._message)
-        self.label.adjustSize()
+        if self.label.sizeHint().width() > _MAX_WIDTH:
+            self.label.setWordWrap(True)
+        if self.label.wordWrap():
+            self.label.resize(_MAX_WIDTH, self.label.heightForWidth(_MAX_WIDTH))
+        else:
+            self.label.adjustSize()
         self.resize(self.label.size())
 
     def _advance_spinner(self) -> None:
@@ -136,9 +145,8 @@ class MouseFollowerTooltip(QWidget):
         self._render()
 
     def move_to_mouse(self) -> None:
-        """Moves the tooltip to the current cursor position with a slight offset."""
-        pos = QCursor.pos() + QPoint(15, 15)
-        self.move(pos)
+        """Moves the tooltip next to the cursor, inside the screen (the tray icon sits in its corner)."""
+        self.move(position_near_cursor(self.size()))
 
     def closeEvent(self, event: Optional[QCloseEvent]) -> None:
         """

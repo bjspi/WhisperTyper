@@ -7,6 +7,9 @@ import struct
 
 from app.core.env import is_WINDOWS
 
+#: Virtual-key codes of the modifiers: Shift, Ctrl, Alt, left and right Win.
+_VK_SHIFT, _VK_CONTROL, _VK_ALT, _VK_LWIN, _VK_RWIN = 0x10, 0x11, 0x12, 0x5B, 0x5C
+
 
 class _KeyboardInput(ctypes.Structure):
     """KEYBDINPUT with pointer-sized extra information."""
@@ -40,6 +43,20 @@ class _Input(ctypes.Structure):
     _fields_ = [("type", ctypes.c_uint32), ("payload", _InputPayload)]
 
 
+def _any_key_held(user32: ctypes.CDLL, *virtual_keys: int) -> bool:
+    key_state = user32.GetAsyncKeyState
+    key_state.argtypes = [ctypes.c_int]
+    key_state.restype = ctypes.c_int16
+    return any(key_state(key) & 0x8000 for key in virtual_keys)
+
+
+def shortcut_modifiers_held() -> bool:
+    """Whether a held Shift, Alt or Win key would turn a simulated Ctrl+C/V into another shortcut (Windows)."""
+    if not is_WINDOWS:
+        return False
+    return _any_key_held(ctypes.WinDLL("user32"), _VK_SHIFT, _VK_ALT, _VK_LWIN, _VK_RWIN)
+
+
 def send_unicode_text(text: str) -> tuple[int, int]:
     """Return accepted/total events; acceptance does not confirm target insertion.
 
@@ -59,10 +76,7 @@ def send_unicode_text(text: str) -> tuple[int, int]:
         return 0, 0
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
-    key_state = user32.GetAsyncKeyState
-    key_state.argtypes = [ctypes.c_int]
-    key_state.restype = ctypes.c_int16
-    if any(key_state(key) & 0x8000 for key in (0x10, 0x11, 0x12, 0x5B, 0x5C)):
+    if _any_key_held(user32, _VK_SHIFT, _VK_CONTROL, _VK_ALT, _VK_LWIN, _VK_RWIN):
         logging.warning("text_input mode=sendinput rejected reason=modifier_keys_held")
         raise OSError("Modifier key is held")
 

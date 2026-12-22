@@ -147,6 +147,8 @@ class RecordingController(QObject):
         self._capture: Optional[Union[HotMicCapture, OnDemandCapture]] = None
         #: Saved settings that change the capture wait for the end of the running take.
         self._capture_settings_pending = False
+        #: A microphone picked in the settings during a take is opened once the take ended.
+        self._input_device_pending = False
         #: Looks for a microphone that hears the user while the default stays silent (first takes only).
         self._mic_scout: Optional[MicrophoneScout] = None
         self._mic_scout_found.connect(self._on_mic_scout_found)
@@ -210,7 +212,7 @@ class RecordingController(QObject):
             self.apply_input_device_selection()
             return
         self.microphone.device_name = ""
-        if self.keep_mic_hot():
+        if self.active_capture() is self.hot_mic:
             # Join the reader before the stream closes; the recording flag survives the restart.
             self.hot_mic.stop()
             self.hot_mic.restart_recording()
@@ -238,8 +240,12 @@ class RecordingController(QObject):
         self._capture_failed.emit(self._take)
 
     def _on_capture_failed(self, take: int) -> None:
-        """The microphone cannot serve this take: end the recording like a failed start does."""
+        """The microphone cannot serve this take: transcribe what it recorded, else end it like a failed start."""
         if take != self._take or not self.is_recording or self.mac_recorder.active:
+            return
+        if not self._feedback_pending:
+            logging.error("Recording stopped: the microphone failed; the audio recorded so far is kept.")
+            self._stop(OperationTiming("recording"))
             return
         logging.error("Recording ended: the audio input stream could not be opened.")
         self._end_start_timing("capture_failed")
@@ -278,6 +284,9 @@ class RecordingController(QObject):
         if self._capture_settings_pending:
             self._capture_settings_pending = False
             self.apply_settings()
+        if self._input_device_pending:
+            self._input_device_pending = False
+            self.apply_input_device_selection()
 
     # --- First-run microphone help -----------------------------------------------------------
     def _start_mic_scout(self, take: int) -> None:
@@ -393,12 +402,13 @@ class RecordingController(QObject):
         """
         if self.is_recording:
             # Don't yank the stream out from under an active recording.
+            self._input_device_pending = True
             logging.info("Input device change deferred until the current recording stops.")
             return
         reader_running = self.hot_mic.running
         if reader_running:
             self.stop_background_capture()  # joins the reader, then closes the stream
-        else:
+        elif not self.on_demand.reading:
             self.microphone.close()
         if reader_running and self.keep_mic_hot():
             self.start_background_capture()
@@ -604,6 +614,7 @@ class RecordingController(QObject):
         self._notifier.show(self._ctx.tr("recording_stopped_message"), BALLOON_SHORT_MS)
         recorded_file_path = self.mac_recorder.stop() if collect is None else None
         frames = collect() if collect else []
+        rate = self.microphone.samplerate  # before a pending device change reopens the stream
         self._end_take_capture()
         timing.mark("recording_stopped")
         logging.info("Recording stopped. Processing audio.")
@@ -611,7 +622,6 @@ class RecordingController(QObject):
         filepath = recorded_file_path or self._ctx.recordings.new_path()
         config = deepcopy(self._config)
         rules = self._pipeline.replacement_rules
-        rate = self.microphone.samplerate
         minimum = self._min_recording_seconds()
         gain = self._gain_db()
         store = self._ctx.recordings

@@ -511,3 +511,14 @@ def test_paste_queue_yields_to_qt_and_shutdown_cancels_pending_keys(harness, qap
     output.insert("cancel", done=actions.append)
     output.cancel_pending()
     assert actions == ["tick", "v", True, "copy"]
+
+
+@pytest.mark.parametrize("releases", [True, False])
+def test_selection_is_copied_only_once_the_hotkeys_modifiers_are_released(harness, monkeypatch, releases):
+    instance, _clipboard = harness
+    held = iter([True, True, False]) if releases else iter(lambda: True, None)
+    keys: list[str] = []
+    monkeypatch.setattr(clipboard_module, "shortcut_modifiers_held", lambda: next(held))
+    instance.on_simulated_key = keys.append
+    instance.selection_now()
+    assert keys == (["c"] if releases else [])  # Never Ctrl+Shift+C.

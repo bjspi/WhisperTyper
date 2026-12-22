@@ -11,7 +11,6 @@ from PyQt6.QtCore import QByteArray, QEasingCurve, QPoint, QRectF, QSize, Qt, QT
 from PyQt6.QtGui import (
     QBrush,
     QColor,
-    QCursor,
     QFont,
     QIcon,
     QKeyEvent,
@@ -42,6 +41,7 @@ from app.core.prompts import INSTRUCTION
 from app.platform.macos import frontmost_window_center, make_nonactivating
 from app.platform.windows import hotkey_id_of, register_window_hotkey, unregister_window_hotkey
 from app.ui import theme
+from app.ui.cursor_placement import position_near_cursor
 from app.ui.flow_layout import FlowLayout
 from app.ui.language_flags import FLAG_HEIGHT, FLAG_WIDTH, flag_icon, has_flag
 
@@ -251,18 +251,10 @@ class _PromptCard(QWidget):
                     button.setToolTip(caption)
 
     def _place_near_cursor(self) -> None:
-        """Put the card just below-right of the cursor, kept inside the screen."""
+        """Put the card next to the cursor, kept inside the screen."""
         self.adjustSize()
-        card_width, card_height = self.card.width(), self.card.height()
-        pos = QCursor.pos() + QPoint(15, 15)
-        screen = QApplication.screenAt(pos) or QApplication.primaryScreen()
-        if not screen:
-            self._move_card(pos.x(), pos.y())
-            return
-        geo = screen.availableGeometry()
-        x = min(max(pos.x(), geo.left()), max(geo.left(), geo.right() - card_width))
-        y = min(max(pos.y(), geo.top()), max(geo.top(), geo.bottom() - card_height))
-        self._move_card(x, y)
+        position = position_near_cursor(self.card.size())
+        self._move_card(position.x(), position.y())
 
     def _move_card(self, x: int, y: int) -> None:
         """Move the window so the card itself (not its shadow margin) lands at ``x``, ``y``."""
