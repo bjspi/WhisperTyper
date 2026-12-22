@@ -45,7 +45,7 @@ def _make_tray(tmp_path, monkeypatch, *, expert_mode, **config):
 
 
 def _expert_tools(controller):
-    return (controller.open_config_action, controller.open_log_action, controller.github_action, controller.mark_bad_action)
+    return (controller.open_config_action, controller.open_log_action, controller.mark_bad_action)
 
 
 def test_expert_mode_off_hides_and_disables_the_expert_tools(qapp, tmp_path, monkeypatch):
@@ -60,7 +60,7 @@ def test_the_menu_follows_expert_mode_when_it_opens(qapp, tmp_path, monkeypatch)
     controller._ctx.config["expert_mode"] = True
     controller.tray_menu.aboutToShow.emit()
     assert all(action.isVisible() for action in _expert_tools(controller))
-    assert controller.open_log_action.isEnabled() and controller.github_action.isEnabled()
+    assert controller.open_config_action.isEnabled()
 
 
 def test_expert_mode_defaults_to_shown():
@@ -126,3 +126,30 @@ def test_the_tray_copies_earlier_transcriptions_and_the_original_of_the_last(qap
     controller._pipeline.copy_from_history.assert_called_with(controller._pipeline.history[1].text)
     controller.copy_original_action.trigger()
     controller._pipeline.copy_from_history.assert_called_with("raw")
+
+
+def test_letters_of_closed_submenus_work_in_the_open_tray_menu(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    controller = _make_tray(tmp_path, monkeypatch, expert_mode=False)
+    (tmp_path / "config.json").touch()
+    monkeypatch.setattr(controller._ctx.recordings, "exists", lambda: True)
+    controller._pipeline.history = [HistoryEntry("newest", "raw", datetime.now()), HistoryEntry("older", "", datetime.now())]
+    menu = controller.tray_menu
+    menu.aboutToShow.emit()
+    QTest.keyClick(menu, Qt.Key.Key_M)  # Last Recording > Play
+    controller._files.play_latest_recording.assert_called_once()
+    QTest.keyClick(menu, Qt.Key.Key_2)  # Recent Transcriptions > second entry
+    controller._pipeline.copy_from_history.assert_called_once_with("older")
+    QTest.keyClick(controller._history_menu, Qt.Key.Key_N)  # A letter of another submenu, from inside an open one.
+    controller._restart.assert_called_once()
+    QTest.keyClick(menu, Qt.Key.Key_O)  # Hidden without expert mode.
+    controller._files.open_config_file.assert_not_called()
+
+
+def test_accelerators_are_unique_across_the_tray_menus(qapp, tmp_path, monkeypatch):
+    controller = _make_tray(tmp_path, monkeypatch, expert_mode=True)
+    menus = [controller.tray_menu, *(action.menu() for action in controller.tray_menu.actions() if action.menu())]
+    keys = [action.data() for menu in menus for action in menu.actions() if action.data()]
+    assert len(keys) == len(set(keys))

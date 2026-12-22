@@ -299,7 +299,7 @@ class LocalEngineTab(QWidget):
         self._saved_device = config["local_device"]
 
     def is_enabled(self) -> bool:
-        """The form's "enabled" switch (unsaved)."""
+        """The form's "enabled" switch."""
         return self.enabled_checkbox.isChecked()
 
     def request_enable(self) -> bool:

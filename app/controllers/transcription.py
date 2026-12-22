@@ -38,6 +38,7 @@ from app.core.api_keys import (
 )
 from app.core.audio_formats import is_video_file, needs_audio_normalization
 from app.core.constants import LANGUAGES
+from app.core.expert_mode import expert_mode_shown
 from app.core.models import LOCAL_TRANSCRIPTION_MODEL, transcription_form_fields
 from app.core.prompts import auto_apply_prompt, instruction_entry
 from app.core.rephrase_routing import RephrasePlan, plan_rephrase, usable_transcript
@@ -658,11 +659,20 @@ class TranscriptionPipeline:
     def _show_done(self, message_key: str, duration_ms: int, timing: OperationTiming) -> None:
         """Checkmark balloon; confidence and second-request notes follow in brackets, shown 44% longer.
 
+        Without expert mode there are no figures, only a request to check a doubtful result.
+
         The notes are green, yellow when the second transcription was used or the confidence is
         getting low (below 70% of the quality fallback threshold), red below the threshold itself.
         """
         tr, notes = self._ctx.tr, timing.notes
         parts = []
+        threshold = float(self._config.get("transcription_second_pass_logprob", -0.5))
+        average = notes.get("avg_logprob")
+        doubtful = average is not None and average < threshold
+        if not expert_mode_shown(self._config):
+            if doubtful:
+                parts.append(tr("result_note_doubtful"))
+            notes = {}
         if "avg_logprob" in notes:
             parts.append(tr("result_note_logprob", value=f"{notes['avg_logprob']:.2f}"))
         if "second_pass" in notes:
@@ -672,12 +682,10 @@ class TranscriptionPipeline:
         if not parts:
             self._notifier.show(tr(message_key), duration_ms, check=True)
             return
-        threshold = float(self._config.get("transcription_second_pass_logprob", -0.5))
-        average = notes.get("avg_logprob")
         level = "good"
         if notes.get("second_pass") == "second" or (average is not None and average < threshold * _WARN_SHARE):
             level = "warn"
-        if average is not None and average < threshold:
+        if doubtful:
             level = "bad"
         self._notifier.show(tr(message_key), int(duration_ms * 1.44), check=True, detail=" · ".join(parts), detail_level=level)
 

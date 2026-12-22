@@ -6,7 +6,8 @@ into whatever application has focus (or optionally routed through a chat-complet
 first — LivePrompt / rephrasing).
 
 The prompt list (`post_rephrasing_entries`, edited on the Prompts tab) holds the user's
-rephrasing templates and exactly one **instruction entry** (LivePrompt, shown as ✨). The
+rephrasing templates and exactly one **instruction entry** (LivePrompt; the UI calls it
+✨ "voice command": a prompt changes text, a voice command carries out what was said). The
 instruction carries the transcript out as an order; its trigger words, scan depth, trigger
 stripping and selection context are fields of that entry. `app/core/prompts.py` keeps the list
 canonical (one instruction, its position, the template limit) and `app/core/rephrase_routing.py`
@@ -121,6 +122,14 @@ in a sidebar (the tab bar stays hidden), splits the long tabs into smaller pages
 the cards as rows (title and description left, control right); rows follow their control's
 visibility and enabled state, so the pages' logic and the bindings work unchanged.
 
+There is no Save button. `Autosave` (`app/ui/settings/autosave.py`) watches the controls and
+calls `SettingsWindow.save_settings`: 400 ms after a choice, for typed text once its field loses
+the focus, and for whatever is still waiting when the window closes or the app quits. Only
+`save_settings` writes the form to the config; it compares before and after, so an edit written
+to the config elsewhere would look unchanged and never reach the disk. Values that cannot be
+used (malformed rules, a clipboard shortcut as hotkey) keep their saved value; the footer names
+the problem.
+
 The settings search (`search`, matching in `app/core/settings_search.py`) is part of the
 sidebar. Its index needs no upkeep: at each keystroke it collects
 every page and the captioned `SettingRow`s on it (`SettingRow.search_texts`; status lines and
@@ -130,8 +139,11 @@ lights it up for a moment (the `searchHit` style state).
 
 Expert mode (`expert_mode`, a switch in the sidebar) only decides what is on screen: rows
 marked `expert=True` and the expert pages hide, and a card without a visible row hides with them.
-Hidden settings keep their values and stay in effect. The tray menu follows it too: config file, log, GitHub, marking a recording and the
-local engine's maintenance entries are expert tools (`app/core/expert_mode.py`), and so is the *Transcription provider* submenu, offered with the expert switch `tray_transcription_providers`. It lists the providers of the settings' selector, those without key or URL greyed out (`transcription_provider_ready`; choosing Local turns the engine on), and switches through the settings form (`ApiPage.select_transcription_provider`), so the form never holds a stale provider; only `api_endpoint` and `model` are saved. Tray menus ignore clicks for 0.4 s after opening (`BadgeTrayMenu`): the menu opens upwards with Quit under the pointer, where a stray touchpad tap would land. It is unrelated to the `expert` block of config.json, which has no GUI at all.
+Hidden settings keep their values and stay in effect. The tray menu follows it too: config file, log, marking a recording and the
+local engine's maintenance entries are expert tools (`app/core/expert_mode.py`), and so is the *Transcription provider* submenu, offered with the expert switch `tray_transcription_providers`. It lists the providers of the settings' selector, those without key or URL greyed out (`transcription_provider_ready`; choosing Local turns the engine on), and switches through the settings form (`ApiPage.select_transcription_provider`), so the form never holds a stale provider; only `api_endpoint` and `model` are saved. The tray menu shows the everyday entries; the rest sits in the submenus *Last recording* and
+*More*. An accelerator letter works as soon as the menu is open, also for an entry of a closed
+submenu (`BadgeTrayMenu`), so letters must be unique across all menus. Tray menus accept only a deliberate left click (`BadgeTrayMenu._deliberate`): 0.4 s after the menu became visible, 1 s while the pointer has not moved; the menu opens upwards with Quit under the pointer, where a stray touchpad tap would land. Confidence figures (logprob) in the result balloon are an expert detail as well; otherwise a
+doubtful result only says "please check". Expert mode is unrelated to the `expert` block of config.json, which has no GUI at all.
 
 **Recording and delivery.** The GUI stops capture and collects the in-flight block.
 A worker prepares the audio, applies the captured gain and publishes the completed WAV
@@ -298,9 +310,9 @@ Qt crash during the theme-switch smoke test.
   `core/icon_file.py`), followed by a `#!` line and a zipped `__main__.py` that runs this
   installation's `run.py`. A launcher is rewritten only when its bytes change, and launchers
   of another installation are never touched. Frozen builds get no command.
-- **Start with Windows.** The tray switch (`W`) and the settings switch both call
+- **Start with Windows.** The settings switch calls
   `switch_start_at_login`, which writes the `WhisperTyper` value of the user's Run key
-  (`platform/autostart.py`); the registry is its only state, read whenever the menu or the
+  (`platform/autostart.py`); the registry is its only state, read whenever the
   settings window opens. A new installation (`onboarding_done` still false) turns it on, in
   `install-integration` and at the first start; afterwards `SystemIntegration` only points an
   enabled entry at this installation at every start. Tests replace the registry access with a dict (`run_key` in `tests/conftest.py`).

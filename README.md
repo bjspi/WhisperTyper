@@ -71,10 +71,10 @@ This tool is designed for developers, writers, and anyone who wants to leverage 
     </td>
     <td align="center" width="50%" valign="top">
       <a href="screenshots/app/settings-rephrase-liveprompt.jpg" target="_blank">
-        <img src="screenshots/app/settings-rephrase-liveprompt.jpg" alt="Prompts page with the LivePrompt instruction selected: system prompt and trigger words" />
+        <img src="screenshots/app/settings-rephrase-liveprompt.jpg" alt="Prompts page with the voice command selected: system prompt and trigger words" />
       </a>
       <br />
-      <sub><b>🚀 LivePrompt</b> — The ✨ instruction turns your speech into a live AI command: start a recording with <i>“prompt, …”</i> and the AI's answer is typed right where your cursor is. Trigger words, scan depth and the system prompt are yours to change.</sub>
+      <sub><b>🚀 LivePrompt</b> — The ✨ voice command turns your speech into a live AI command: start a recording with <i>“prompt, …”</i> and the AI's answer is typed right where your cursor is. Trigger words, scan depth and the system prompt are yours to change.</sub>
     </td>
   </tr>
   <tr>
@@ -115,7 +115,7 @@ This tool is designed for developers, writers, and anyone who wants to leverage 
         <img src="screenshots/app/tray-menu.jpg" alt="System tray menu with all quick actions" width="70%" />
       </a>
       <br />
-      <sub><b>🤫 System Tray</b> — The whole app lives in a tray icon: copy one of the last ten transcriptions, get the original back when a prompt changed it, re-transcribe the last recording, transcribe audio/video files, jump to the log, and update to the newest release — every entry also has a one-letter shortcut.</sub>
+      <sub><b>🤫 System Tray</b> — The whole app lives in a tray icon: copy one of the last ten transcriptions, get the original back when a prompt changed it, re-transcribe the last recording, transcribe audio/video files, and update to the newest release — every entry has a one-letter shortcut that works right after opening the menu, even for entries in submenus.</sub>
     </td>
     <td align="center" width="50%" valign="top">
       <a href="screenshots/app/liveprompt-help.jpg" target="_blank">
@@ -130,7 +130,7 @@ This tool is designed for developers, writers, and anyone who wants to leverage 
 ## 💖 Key Features
 
 -   **Global Voice Typing**: Transcribe your voice into any application with a single hotkey.
--   **Recording-Time Prompts**: The palette appears for every recording; once a rephrasing provider is set up it also offers your prompts. A new installation starts with the ✨ instruction and an English translation. Mark prompts for a compact, non-activating palette during recording, choose `None` or a prompt before stopping, and have the result rephrased before it is inserted. A prompt marked **Apply automatically** is preselected and applies to every transcription unless you pick `None` (a LivePrompt trigger word takes precedence). The palette can sit by the Windows system tray / macOS menu bar or near the pointer; in system-area mode, a small recording indicator continues to follow the pointer.
+-   **Recording-Time Prompts**: The palette appears for every recording; once a rephrasing provider is set up it also offers your prompts. A new installation starts with the ✨ voice command and an English translation. Mark prompts for a compact, non-activating palette during recording, choose `None` or a prompt before stopping, and have the result rephrased before it is inserted. A prompt marked **Apply automatically** is preselected and applies to every transcription unless you pick `None` (a LivePrompt trigger word takes precedence). The palette can sit by the Windows system tray / macOS menu bar or near the pointer; in system-area mode, a small recording indicator continues to follow the pointer.
     -   **Take controls**: The palette shows the elapsed time and buttons to **pause/resume**, **start over** and **discard** the recording. Paused audio is left out; the stop hotkey sends the take straight from the pause, without resuming first.
     -   **Spoken language** can be switched in one click during a take. Enable the switch and choose up to five languages in Recording settings. A pick applies when you send the take and becomes the default for future recordings.
     -   **Rephrasing off**: Choosing `Off` as the rephrasing provider hides the Prompts page, the rephrase hotkey and the palette's prompts. A new installation starts this way until you switch it on.
@@ -141,8 +141,8 @@ This tool is designed for developers, writers, and anyone who wants to leverage 
 -   **Local Transcription (optional, Windows/Linux)**: Whisper large-v3-turbo on your own PC — NVIDIA GPUs via CUDA (faster-whisper / CTranslate2), Intel Arc / Iris Xe / Core Ultra GPUs and NPUs via OpenVINO, or the CPU. Pick **Local** as the transcription provider: no URL, model or key to set up, and nothing leaves your computer. Off by default; turning it on the first time offers to install the packages (about 300 MB, 2 GB with the NVIDIA CUDA libraries) into the running Python environment. The settings page shows the engine status and offers device and model choice, model download and deletion, preload or on-demand loading with idle unload, a self-test, a benchmark and the engine log. Optionally it also serves an **OpenAI-compatible endpoint** for other programs (`http://127.0.0.1:9017/v1/audio/transcriptions`, with `/health`). A watchdog restarts the engine after crashes, hangs or standby. See [local transcription](docs/LOCAL_TRANSCRIPTION.md).
 -   **Central API Keys**: Named provider profiles, independent selections for transcription and rephrasing, and optional Groq transcription-key rotation. See [API key settings](docs/API_KEYS.md).
 -   **LivePrompting**: A revolutionary feature! Use trigger words to turn your speech directly into a prompt for an AI, which then types out the result.
-    -   *Example*: Speak `"prompt, write a short poem about rain"` and the AI will type the poem for you (based on the instruction's system prompt)
-    -   The **✨ instruction** is the first entry of the Prompts tab: it holds the system prompt, trigger words, scan depth and the options to strip the trigger word and to add selected text as context. It can be moved and switched off, but not removed. Pick it in the recording palette to carry out a dictation without a trigger word, or in the rephrase window to carry out selected text.
+    -   *Example*: Speak `"prompt, write a short poem about rain"` and the AI will type the poem for you (based on the voice command's system prompt)
+    -   The **✨ voice command** is the first entry of the Prompts tab: it holds the system prompt, trigger words, scan depth and the options to strip the trigger word and to add selected text as context. It can be moved and switched off, but not removed. Pick it in the recording palette to carry out a dictation without a trigger word, or in the rephrase window to carry out selected text.
 -   **Context-Aware Rephrasing**: Automatically use text you've highlighted on your screen as context for your voice prompts.
 -   **Transcribe Audio & Video Files**: Pick existing audio files (MP3, M4A, WAV, FLAC, OGG, WebM, and voice messages such as WhatsApp `.opus` or Telegram `.oga`) or, with **FFmpeg** installed, video files (MP4, MOV, MKV, …) from the tray menu. With FFmpeg, videos and formats the APIs reject (`.opus`, `.oga`, `.aac`) are converted to a temporary 128 kbps MP3 first; without it, Ogg voice messages are uploaded as `.ogg`. Before it starts, a dialog asks for the spoken language (preset from the settings, or *Detect language*) for this transcription only. With FFmpeg, files too long for one upload even at the minimum bitrate are split into parts at pauses in the speech, transcribed one after another and joined; the dialog says so beforehand. Set the FFmpeg path (or leave it empty to auto-detect on your `PATH`) on the Transcription settings page.
 -   **Microphone Choice**: Pick an input device or follow the system default. A device that is not connected right now (a headset at another desk, a closed laptop) quietly falls back to the system default and stays selected for when it is back.
@@ -229,8 +229,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1    # Windows; -NoStart on
     ```bash
     pythonw run.py
     ```
-    A new installation starts at every login; switch **Start with Windows** in the tray
-    menu (or press `W` while the menu is open) or in the settings to change that. For a double-clickable launcher, drop this
+    A new installation starts at every login; switch **Start with Windows** in the settings
+    (*General*) to change that. For a double-clickable launcher, drop this
     one-liner into a `start_hidden.cmd` next to `run.py`:
     ```bat
     start "WhisperTyper" /B pythonw.exe "%~dp0run.py" %*

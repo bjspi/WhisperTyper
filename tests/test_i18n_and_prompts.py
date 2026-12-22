@@ -19,6 +19,7 @@ from app.core.prompts import (
     recording_prompt_entries,
     switch_transcription_prompt,
     transcription_prompt_for,
+    update_default_instruction_caption,
 )
 
 
@@ -221,3 +222,10 @@ class TestPromptPerInputLanguage:
         assert sent_prompt(config, "de") == "Meine Begriffe: Groq."
         assert sent_prompt(config, "fr") == "Mes termes : Groq."
         assert sent_prompt(config, "en") == DEFAULT_TRANSCRIPTION_PROMPTS["en"].strip()
+
+
+def test_an_unedited_instruction_caption_gets_the_new_name_and_an_edited_one_stays():
+    entries = [{"kind": "instruction", "caption": "✨ Anweisung"}, {"kind": "prompt", "caption": "✨ Anweisung"}]
+    assert update_default_instruction_caption(entries, "de")
+    assert [entry["caption"] for entry in entries] == ["✨ Sprachbefehl", "✨ Anweisung"]
+    assert not update_default_instruction_caption([{"kind": "instruction", "caption": "Mach mal"}], "de")

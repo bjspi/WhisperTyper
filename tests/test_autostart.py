@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, Mock
+from unittest.mock import Mock
 
 import pytest
 
@@ -42,76 +42,6 @@ def test_a_run_with_a_throwaway_home_folder_leaves_the_start_at_login_alone(monk
 
 
 @pytest.fixture
-def tray(qapp, tmp_path, monkeypatch, delete_windows_after_test):
-    """A built tray menu that offers the switch on every platform."""
-    from PyQt6 import QtWidgets
-
-    from app.audio.store import RecordingStore
-    from app.context import AppContext
-    from app.controllers import system_integration
-    from app.controllers import tray as tray_module
-    from app.core.config_store import ConfigStore
-    from app.core.hotkeys import normalize_hotkey_string
-    from app.ui import theme
-
-    monkeypatch.setattr(autostart, "supported", lambda: True)
-    monkeypatch.setattr(system_integration, "tray_command", lambda: COMMAND)
-    monkeypatch.setattr(tray_module, "GitUpdater", lambda _parent: MagicMock(root=None))
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps({"ui_language": "en"}), encoding="utf-8")
-    ctx = AppContext(ConfigStore(str(path), normalize_hotkey_string), RecordingStore(str(tmp_path)))
-    ctx.notifier = Mock()
-    settings = Mock(theme_palette=lambda: theme.palette(False))
-    controller = tray_module.TrayController(
-        ctx,
-        QtWidgets.QWidget(),
-        settings,
-        recording=Mock(is_recording=False),
-        pipeline=Mock(history=[]),
-        files=Mock(log_file_exists=Mock(return_value=True)),
-        restart=Mock(),
-        quit_app=Mock(),
-    )
-    controller.build()
-    yield controller
-    controller.hide()
-
-
-def _press_w(controller):
-    from PyQt6.QtCore import Qt
-    from PyQt6.QtTest import QTest
-
-    QTest.keyClick(controller.tray_menu, Qt.Key.Key_W)
-
-
-def test_w_in_the_tray_menu_switches_the_start_at_login(tray, run_key):
-    assert tray.autostart_action.text() == "Start with Windows"
-    assert tray.autostart_action.icon().isNull()
-    _press_w(tray)
-    assert run_key == {"WhisperTyper": COMMAND_LINE}
-    assert not tray.autostart_action.icon().isNull()  # the check mark
-    _press_w(tray)
-    assert run_key == {}
-    assert tray.autostart_action.icon().isNull()
-
-
-def test_the_switch_shows_the_registry_state_when_the_menu_opens(tray, run_key):
-    run_key["WhisperTyper"] = "added elsewhere"
-    tray.tray_menu.aboutToShow.emit()
-    assert not tray.autostart_action.icon().isNull()
-
-
-def test_a_failed_switch_is_reported(tray, monkeypatch):
-    def refuse(_command_line):
-        raise OSError("access denied")
-
-    monkeypatch.setattr(autostart, "_write_run_value", refuse)
-    _press_w(tray)
-    message = tray._ctx.notifier.show.call_args.args[0]
-    assert "access denied" in message
-
-
-@pytest.fixture
 def integration(monkeypatch):
     """apply_now with only the start at login left to do."""
     system_integration = pytest.importorskip("app.controllers.system_integration")  # needs Qt
@@ -132,7 +62,7 @@ def test_an_existing_installation_keeps_its_choice(integration, run_key):
     assert run_key == {}
 
 
-def test_the_settings_switch_shares_the_registry_with_the_tray(settings_window, tmp_path, monkeypatch, run_key):
+def test_the_settings_switch_shows_and_changes_the_registry(settings_window, tmp_path, monkeypatch, run_key):
     from app.controllers import system_integration
 
     monkeypatch.setattr(autostart, "supported", lambda: True)
@@ -143,7 +73,7 @@ def test_the_settings_switch_shares_the_registry_with_the_tray(settings_window, 
     assert not switch.isChecked()
     switch.setChecked(True)
     assert run_key == {"WhisperTyper": COMMAND_LINE}
-    run_key.clear()  # switched off in the tray menu meanwhile
+    run_key.clear()  # switched off elsewhere meanwhile
     window.refresh_start_at_login_switch()
     assert not switch.isChecked()
     assert "start_at_login" not in json.loads(path.read_text(encoding="utf-8"))
@@ -155,3 +85,19 @@ def test_the_settings_search_finds_the_switch_by_autostart():
     for language in UI_LANGUAGES:
         texts = json.loads((Path(__file__).parents[1] / "app" / "lang" / f"{language}.json").read_text(encoding="utf-8"))
         assert "autostart" in texts["start_at_login_checkbox"].casefold(), language
+
+
+def test_a_failed_switch_is_reported(settings_window, monkeypatch):
+    from app.controllers import system_integration
+
+    def refuse(_command_line):
+        raise OSError("access denied")
+
+    monkeypatch.setattr(autostart, "supported", lambda: True)
+    monkeypatch.setattr(system_integration, "tray_command", lambda: COMMAND)
+    monkeypatch.setattr(autostart, "_write_run_value", refuse)
+    window = settings_window()
+    window.ctx.notifier = Mock()
+    window.start_at_login_checkbox.setChecked(True)
+    assert "access denied" in window.ctx.notifier.show.call_args.args[0]
+    assert not window.start_at_login_checkbox.isChecked()

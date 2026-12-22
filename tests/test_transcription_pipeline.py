@@ -240,3 +240,14 @@ def test_a_failed_transcription_can_be_sent_to_another_ready_provider(app_contex
     assert pipeline.workers.start.call_count == (2 if switched else 1)
     if switched:
         assert pipeline.workers.start.call_args.args[0].request.api_endpoint == groq
+
+
+@pytest.mark.parametrize("expert, average, detail", [(True, -0.9, "logprob -0.90"), (False, -0.9, "result_note_doubtful"), (False, -0.1, "")])
+def test_confidence_figures_are_for_expert_mode_only(pipeline, expert, average, detail):
+    pipeline._config["expert_mode"] = expert
+    timing = pipeline_module.OperationTiming("probe")
+    timing.notes.update(avg_logprob=average, second_pass="first")
+    pipeline._show_done("transcription_done_message", 1000, timing)
+    shown = pipeline._notifier.show.call_args.kwargs.get("detail", "")
+    assert bool(shown) == bool(detail)
+    assert (pipeline._ctx.tr(detail) if detail.startswith("result_") else detail) in shown

@@ -104,7 +104,7 @@ def test_edits_follow_the_template_after_reordering(editor):
     assert instance.entries()[2]["text"] == "one edited"
 
 
-def test_add_respects_the_limit_and_remove_selects_a_neighbour(editor):
+def test_add_respects_the_limit_and_remove_selects_a_neighbour(editor, monkeypatch):
     instance, widgets = editor
     while widgets["add_button"].isEnabled():
         widgets["add_button"].click()
@@ -112,6 +112,7 @@ def test_add_respects_the_limit_and_remove_selects_a_neighbour(editor):
     assert len(own) == instance.max_entries  # the instruction entry does not count
     assert instance.list.item(instance.list.count() - 1).text() == "<caption_placeholder>"
     instance.list.setCurrentRow(1)
+    monkeypatch.setattr("app.ui.message_dialog.ask", lambda *_args: True)
     widgets["remove_button"].click()
     assert len(instance.entries()) == instance.max_entries
     assert widgets["caption_edit"].text() == "Second"

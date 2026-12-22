@@ -1,19 +1,20 @@
 """Tray context menu: a header with logo, name and hotkey, line icons, and letter accelerators.
 
 Each entry shows its accelerator letter as a quiet hint at its right edge; pressing the letter
-while the menu is open triggers the entry.
+while the menu is open triggers the entry, also one in a submenu that is not open.
 
-Clicks on the menu right after it opens are ignored: the menu opens upwards from the tray,
-so its last entry (Quit) sits under the pointer, and a touchpad tap that lands just after
-the right-click would trigger it by accident.
+Only a deliberate click triggers an entry: the menu opens upwards from the tray, so its last
+entry (Quit) sits under the pointer, and a bouncing button or a touchpad tap that lands just
+after the right-click would trigger it by accident (see ``BadgeTrayMenu._deliberate``).
 """
 from __future__ import annotations
 
+import logging
 import time
 from typing import Callable, Dict, Optional
 
-from PyQt6.QtCore import QRect, QRectF, Qt
-from PyQt6.QtGui import QAction, QColor, QIcon, QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QShowEvent
+from PyQt6.QtCore import QPoint, QRect, QRectF, Qt
+from PyQt6.QtGui import QAction, QColor, QCursor, QIcon, QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QShowEvent
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QMenu, QVBoxLayout, QWidget, QWidgetAction
 
 from app.ui.line_icons import round_corners
@@ -21,8 +22,12 @@ from app.ui.line_icons import round_corners
 #: Gap between the accelerator hint and the item's right edge, and the header logo size.
 _HINT_MARGIN = 14
 _HEADER_ICON_SIZE = 30
-#: How long after opening a click on an entry is ignored, in seconds.
+#: How long a click on an entry is ignored once the menu is visible, in seconds; longer while the
+#: pointer still rests where the menu opened.
 CLICK_GUARD_S = 0.4
+STILL_CLICK_GUARD_S = 1.0
+#: Pointer travel since opening that counts as moved, in pixels.
+_MOVED_PX = 6
 
 
 class BadgeTrayMenu(QMenu):
@@ -41,13 +46,38 @@ class BadgeTrayMenu(QMenu):
         self._palette = palette
         self.setObjectName("tray")
         self._badge_keys: Dict[str, QAction] = {}
-        self._opened_at = 0.0
+        self._visible_since: Optional[float] = None
+        self._opened_pos = QPoint()
+        self._pressed = False
 
     def register_badge(self, key: str, action: QAction) -> None:
         """Map a lowercase accelerator letter to the action it triggers and stamp it for paint."""
         key = key.lower()
         self._badge_keys[key] = action
         action.setData(key)  # read back in paintEvent to render the hint
+
+    def clear_entries(self) -> None:
+        """Remove every entry together with its accelerator."""
+        self._badge_keys.clear()
+        self.clear()
+
+    def _action_for(self, key: str) -> Optional[QAction]:
+        """The usable entry with this accelerator, here or in an offered submenu."""
+        action = self._badge_keys.get(key)
+        if action is not None and action.isEnabled():
+            return action
+        for entry in self.actions():
+            submenu = entry.menu()
+            if isinstance(submenu, BadgeTrayMenu) and entry.isEnabled():
+                found = submenu._action_for(key)
+                if found is not None:
+                    return found
+        return None
+
+    def _root(self) -> BadgeTrayMenu:
+        """The menu that was opened first; submenus are its children."""
+        parent = self.parent()
+        return parent._root() if isinstance(parent, BadgeTrayMenu) else self
 
     def add_header(self, icon: QIcon, title: str, status: str, version: str = "") -> QLabel:
         """Logo, name with its version and a state line above the entries (not clickable).
@@ -87,38 +117,50 @@ class BadgeTrayMenu(QMenu):
         return state
 
     def showEvent(self, event: Optional[QShowEvent]) -> None:  # noqa: N802 - Qt API
-        """Windows 11 rounded corners and shadow; starts the click guard."""
+        """Windows 11 rounded corners and shadow; arms the click guard."""
         super().showEvent(event)
-        self._opened_at = time.monotonic()
+        self._visible_since = None  # set by the first paint: opening itself can take a moment
+        self._opened_pos = QCursor.pos()
+        self._pressed = False
         round_corners(self)
 
     def mousePressEvent(self, event: Optional[QMouseEvent]) -> None:  # noqa: N802 - Qt API
-        """Ignore a click on an entry that comes too soon after opening."""
-        if not self._too_early(event):
+        """Pass on a deliberate press; one outside the menu closes it."""
+        inside = event is not None and self.rect().contains(event.position().toPoint())
+        self._pressed = inside and self._deliberate(event)
+        if self._pressed or not inside:
             super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event: Optional[QMouseEvent]) -> None:  # noqa: N802 - Qt API
-        """Ignore a release on an entry that comes too soon after opening."""
-        if not self._too_early(event):
+        """A release triggers an entry only after a deliberate press in this menu."""
+        inside = event is not None and self.rect().contains(event.position().toPoint())
+        pressed, self._pressed = self._pressed, False
+        if pressed or not inside:
             super().mouseReleaseEvent(event)
 
-    def _too_early(self, event: Optional[QMouseEvent]) -> bool:
-        """A click inside the menu within the guard time; outside clicks still close it."""
-        if event is None or not self.rect().contains(event.position().toPoint()):
+    def _deliberate(self, event: Optional[QMouseEvent]) -> bool:
+        """A left press, well after the menu became visible, preferably with a moved pointer."""
+        if event is None or event.button() != Qt.MouseButton.LeftButton or self._visible_since is None:
             return False
-        return time.monotonic() - self._opened_at < CLICK_GUARD_S
+        moved = (event.globalPosition().toPoint() - self._opened_pos).manhattanLength() >= _MOVED_PX
+        visible_s = time.monotonic() - self._visible_since
+        if visible_s >= (CLICK_GUARD_S if moved else STILL_CLICK_GUARD_S):
+            return True
+        logging.info("tray_click_ignored visible_ms=%d moved=%s", visible_s * 1000, moved)
+        return False
 
     def keyPressEvent(self, event: Optional[QKeyEvent]) -> None:  # noqa: N802 - Qt API
-        """Trigger the action whose accelerator letter was pressed; a submenu's letter opens it."""
-        if event is not None:
-            action = self._badge_keys.get((event.text() or "").lower())
-            if action is not None and action.isEnabled() and action.menu() is not None:
-                self.setActiveAction(action)
-                return
-            if action is not None and action.isEnabled():
-                self.close()
-                action.trigger()
-                return
+        """Trigger the action whose accelerator was pressed, wherever it is; a submenu's own letter opens it."""
+        key = event.text().lower() if event is not None else ""
+        action = (self._action_for(key) or self._root()._action_for(key)) if key else None
+        if action is not None and action.menu() is None:
+            self.close()
+            self._root().close()
+            action.trigger()
+            return
+        if action is not None and action in self.actions():
+            self.setActiveAction(action)
+            return
         super().keyPressEvent(event)
 
     def paintEvent(self, event: Optional[QPaintEvent]) -> None:  # noqa: N802 - Qt API
@@ -127,6 +169,8 @@ class BadgeTrayMenu(QMenu):
         The update state shows in the entry's text and accent icon (see the tray controller).
         """
         super().paintEvent(event)
+        if self._visible_since is None:
+            self._visible_since = time.monotonic()
         colors = self._palette()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)

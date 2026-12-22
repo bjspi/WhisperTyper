@@ -17,7 +17,6 @@ from app.context import AppContext
 from app.controllers.file_actions import FileActions
 from app.controllers.local_engine import LOCAL_ENGINE_SUPPORTED, UNAVAILABLE, LocalEngineController
 from app.controllers.recording import RecordingController
-from app.controllers.system_integration import switch_start_at_login
 from app.controllers.transcription import TranscriptionPipeline
 from app.core.api_keys import (
     LOCAL_PROVIDER,
@@ -35,7 +34,6 @@ from app.core.expert_mode import expert_mode_shown
 from app.core.hotkeys import pretty_hotkey
 from app.core.textutil import shorten
 from app.local_engine.supervisor import OFF, READY, EngineStatus
-from app.platform import autostart
 from app.platform.installation import REQUIREMENTS_FILE, repair_command
 from app.services import bad_recordings
 from app.services.ffmpeg import resolve_ffmpeg, upload_parts
@@ -67,17 +65,19 @@ _ENTRY_ICONS = {
     "tray_play_action": "play",
     "tray_mark_bad_action": "flag",
     "tray_cancel_action": "close",
-    "tray_log_action": "log",
-    "menu_help_github": "code",
     "tray_update_action": "download",
-    "tray_about_action": "info",
+    "tray_log_action": "log",
     "tray_restart_action": "restart",
+    "about_dialog_title": "info",
     "tray_quit_action": "quit",
 }
 #: The line icon that marks a switch as on (off shows none, the text stays aligned).
 _SWITCH_ON_ICON = "check"
 #: The line icon of the transcription provider submenu.
 _PROVIDER_MENU_ICON = "globe"
+#: The line icons of the submenus with the last recording's actions and the rarely used entries.
+_RECORDING_MENU_ICON = "mic"
+_MORE_MENU_ICON = "more"
 #: The line icon of the submenu with the latest transcriptions, and how much of each text it shows.
 _HISTORY_MENU_ICON = "history"
 _HISTORY_TEXT_CHARS = 60
@@ -159,7 +159,6 @@ class TrayController(QObject):
         self.updater.pull_failed_to_start.connect(self._on_update_failed_to_start)
         self.updater.checked.connect(self._on_update_checked)
         self.update_action: Optional[QAction] = None
-        self.autostart_action: Optional[QAction] = None
         self._header_status: Optional[QLabel] = None
         self._tooltip = ""
         self._local_engine = local_engine
@@ -180,7 +179,7 @@ class TrayController(QObject):
 
     def set_recording(self, active: bool) -> None:
         """Animate the level meter while recording; restore the idle icon otherwise."""
-        self.cancel_action.setEnabled(active)
+        _offer(self.cancel_action, active)
         if active and not is_MACOS:
             return  # the tray keeps the app icon; the recording overlay shows the level
         if active:
@@ -276,50 +275,51 @@ class TrayController(QObject):
         self._update_header()
         tray_menu.addSeparator()
 
-        def add(label_key: str, key: str, handler: Callable[[], None]) -> QAction:
-            # BadgeTrayMenu paints <key> as a hint and triggers the action when it is pressed.
-            # Letters are fixed in code so they stay unique regardless of the UI language.
+        def add(menu: BadgeTrayMenu, label_key: str, key: str, handler: Callable[[], None]) -> QAction:
+            # BadgeTrayMenu paints <key> as a hint and triggers the action when it is pressed, also
+            # while the submenu holding it is closed. Letters are fixed in code so they stay unique
+            # across all menus regardless of the UI language.
             icon = line_icon(_ENTRY_ICONS[label_key], self._menu_icon_color())
-            action = tray_menu.addAction(icon, tr(label_key))
+            action = menu.addAction(icon, tr(label_key))
             assert action is not None
-            tray_menu.register_badge(key, action)
+            menu.register_badge(key, action)
             action.triggered.connect(lambda _checked=False: handler())
             return action
 
         # A saved setting may have changed what the menu offers.
         tray_menu.aboutToShow.connect(self.refresh_actions)
-        add("tray_settings_action", "k", self._settings.show_window)
-        self.open_config_action = add("menu_file_open_config", "o", self._files.open_config_file)
-        self.transformations_action = add("tray_edit_transformations_action", "p", self._settings.show_transformations)
-        self._build_provider_menu(tray_menu)
-        self.autostart_action = self._add_autostart_switch(tray_menu) if autostart.supported() else None
-        tray_menu.addSeparator()
-        add("tray_copy_action", "c", self._pipeline.copy_last_transcription)
-        self.copy_original_action = add("tray_copy_original_action", "i", self._copy_last_original)
-        self._build_history_menu(tray_menu)
-        self.retranscribe_action = add("tray_retranscribe_action", "r", self.retranscribe_last_recording)
-        add("tray_transcribe_file_action", "f", self.transcribe_audio_files)
-        self.play_action = add("tray_play_action", "m", self._files.play_latest_recording)
-        self.mark_bad_action = add("tray_mark_bad_action", "b", self.mark_last_recording_bad)
         # Discards the running recording (no transcription, no clipboard change, the stored
-        # "last recording" stays). Enabled only while recording.
-        self.cancel_action = add("tray_cancel_action", "x", self._recording.cancel)
-        self.cancel_action.setEnabled(self._recording.is_recording)
-        self._build_local_menu(tray_menu)
+        # "last recording" stays). Offered only while recording.
+        self.cancel_action = add(tray_menu, "tray_cancel_action", "x", self._recording.cancel)
+        _offer(self.cancel_action, self._recording.is_recording)
+        add(tray_menu, "tray_copy_action", "c", self._pipeline.copy_last_transcription)
+        self._history_menu, self._history_menu_action = self._add_submenu(tray_menu, "tray_history_menu", "h", _HISTORY_MENU_ICON)
+        recording_menu, _action = self._add_submenu(tray_menu, "tray_last_recording_menu", "l", _RECORDING_MENU_ICON)
+        self.retranscribe_action = add(recording_menu, "tray_retranscribe_action", "r", self.retranscribe_last_recording)
+        self.copy_original_action = add(recording_menu, "tray_copy_original_action", "i", self._copy_last_original)
+        self.play_action = add(recording_menu, "tray_play_action", "m", self._files.play_latest_recording)
+        self.mark_bad_action = add(recording_menu, "tray_mark_bad_action", "b", self.mark_last_recording_bad)
+        add(tray_menu, "tray_transcribe_file_action", "f", self.transcribe_audio_files)
         tray_menu.addSeparator()
-        self.open_log_action = add("tray_log_action", "l", self._files.open_log_file)
-        self.github_action = add("menu_help_github", "g", self._files.open_github_link)
+        self._provider_menu, self._provider_menu_action = self._add_submenu(
+            tray_menu, "tray_transcription_menu", "t", _PROVIDER_MENU_ICON
+        )
+        self._build_local_menu(tray_menu)
+        add(tray_menu, "tray_settings_action", "k", self._settings.show_window)
+        more_menu, self._more_menu_action = self._add_submenu(tray_menu, "tray_more_menu", "s", _MORE_MENU_ICON)
+        self.transformations_action = add(more_menu, "tray_edit_transformations_action", "p", self._settings.show_transformations)
+        self.open_config_action = add(more_menu, "menu_file_open_config", "o", self._files.open_config_file)
+        self.open_log_action = add(more_menu, "tray_log_action", "g", self._files.open_log_file)
         tray_menu.addSeparator()
         # Self-update from git is only meaningful for a source checkout.
         self.update_action = None
         if self.updater.root:
-            self.update_action = add("tray_update_action", "u", self.check_for_updates)
+            self.update_action = add(tray_menu, "tray_update_action", "u", self.check_for_updates)
             # A rebuild must not lose an already-detected update.
             self._apply_update_indicator()
-        add("tray_about_action", "a", lambda: show_about(self._window, self._ctx.tr))
-        tray_menu.addSeparator()
-        add("tray_restart_action", "n", self._restart)
-        add("tray_quit_action", "q", self._quit)
+        add(tray_menu, "about_dialog_title", "a", lambda: show_about(self._window, self._ctx.tr))
+        add(tray_menu, "tray_restart_action", "n", self._restart)
+        add(tray_menu, "tray_quit_action", "q", self._quit)
 
         # macOS opens a context menu natively on every click, on top of the popup from
         # _on_activated, which stacked two menus; there the popup alone handles both clicks.
@@ -332,7 +332,7 @@ class TrayController(QObject):
         self.updater.start_watching()
 
     def _expert_mode_shown(self) -> bool:
-        """Whether the menu offers its expert tools (config file, log, GitHub, marking a recording)."""
+        """Whether the menu offers its expert tools (config file, marking a recording)."""
         return expert_mode_shown(self._ctx.config)
 
     def refresh_actions(self) -> None:
@@ -344,38 +344,38 @@ class TrayController(QObject):
         _offer(self.play_action, True, exists)
         _offer(self.retranscribe_action, True, exists)
         _offer(self.mark_bad_action, expert, exists)
-        _offer(self.open_log_action, expert, self._files.log_file_exists())
         _offer(self.open_config_action, expert)
-        _offer(self.github_action, expert)
+        _offer(self.open_log_action, expert, self._files.log_file_exists())
+        # Without a prompt provider and expert mode nothing is left in it.
+        _offer(self._more_menu_action, expert or rephrasing_enabled(self._ctx.config))
         _offer(self.transformations_action, rephrasing_enabled(self._ctx.config))
         history = self._pipeline.history
         _offer(self.copy_original_action, bool(history and history[0].original))
         self._refresh_history_menu()
-        self._refresh_autostart_switch()
         self._refresh_provider_menu()
         self._refresh_local_menu()
 
     # --- Latest transcriptions -------------------------------------------------------------
-    def _build_history_menu(self, tray_menu: BadgeTrayMenu) -> None:
-        """The submenu that copies one of the latest transcriptions again."""
+    def _add_submenu(self, tray_menu: BadgeTrayMenu, title_key: str, key: str, icon: str) -> Tuple[BadgeTrayMenu, QAction]:
+        """An empty submenu and its entry; the letter takes the arrow's place (the tray menu shows no arrows)."""
         menu = BadgeTrayMenu(tray_menu, self._settings.theme_palette)  # deleted with the tray menu
-        menu.setTitle(self._ctx.tr("tray_history_menu"))
-        menu.setIcon(line_icon(_HISTORY_MENU_ICON, self._menu_icon_color()))
-        self._history_menu = menu
+        menu.setTitle(self._ctx.tr(title_key))
+        menu.setIcon(line_icon(icon, self._menu_icon_color()))
         action = tray_menu.addMenu(menu)
         assert action is not None
-        tray_menu.register_badge("h", action)
-        self._history_menu_action = action
+        tray_menu.register_badge(key, action)
+        return menu, action
 
     def _refresh_history_menu(self) -> None:
         """List the latest transcriptions, newest first; greyed out before the first one."""
         history = self._pipeline.history
         _offer(self._history_menu_action, True, bool(history))
-        self._history_menu.clear()
-        for entry in history:
+        self._history_menu.clear_entries()
+        for number, entry in enumerate(history, 1):
             preview = shorten(entry.text, _HISTORY_TEXT_CHARS).replace("&", "&&")  # a single & marks a menu shortcut
             action = self._history_menu.addAction(f"{entry.time:%H:%M}   {preview}")
             assert action is not None
+            self._history_menu.register_badge(str(number % 10), action)  # 1 is the newest, 0 the tenth
             action.triggered.connect(lambda _checked=False, text=entry.text: self._pipeline.copy_from_history(text))
 
     def _copy_last_original(self) -> None:
@@ -384,43 +384,7 @@ class TrayController(QObject):
         if history and history[0].original:
             self._pipeline.copy_from_history(history[0].original)
 
-    # --- Start at login --------------------------------------------------------------------
-    def _add_autostart_switch(self, tray_menu: BadgeTrayMenu) -> QAction:
-        """The "Start with Windows" switch; its state is set from the registry in ``refresh_actions``.
-
-        "On" shows a check icon: a checkable action would draw Qt's own mark over the styled icon column.
-        """
-        action = tray_menu.addAction(self._ctx.tr("tray_autostart_action"))
-        assert action is not None
-        tray_menu.register_badge("w", action)
-        action.triggered.connect(lambda _checked=False: self.toggle_autostart())
-        return action
-
-    def _refresh_autostart_switch(self) -> None:
-        """Show whether WhisperTyper starts at login, as the registry says right now."""
-        action = self.autostart_action
-        if action is None:
-            return
-        enabled = autostart.is_enabled()
-        action.setIcon(line_icon(_SWITCH_ON_ICON, self._menu_icon_color()) if enabled else QIcon())
-
-    def toggle_autostart(self) -> None:
-        """Switch the start at login (as the settings page does); a failure is shown in a balloon."""
-        switch_start_at_login(self._ctx, not autostart.is_enabled())
-        self._refresh_autostart_switch()
-
     # --- Transcription provider submenu -------------------------------------------------
-    def _build_provider_menu(self, tray_menu: BadgeTrayMenu) -> None:
-        """The submenu that switches the transcription provider; its entries follow the settings."""
-        menu = BadgeTrayMenu(tray_menu, self._settings.theme_palette)  # deleted with the tray menu
-        menu.setTitle(self._ctx.tr("tray_transcription_menu"))
-        menu.setIcon(line_icon(_PROVIDER_MENU_ICON, self._menu_icon_color()))
-        self._provider_menu = menu
-        action = tray_menu.addMenu(menu)
-        assert action is not None
-        tray_menu.register_badge("t", action)
-        self._provider_menu_action = action
-
     def _refresh_provider_menu(self) -> None:
         """List the providers transcription can switch to; shown only in expert mode when switched on."""
         config = self._ctx.config
@@ -464,9 +428,8 @@ class TrayController(QObject):
         if engine is None or not LOCAL_ENGINE_SUPPORTED:
             return
         tr = self._ctx.tr
-        menu = BadgeTrayMenu(tray_menu, self._settings.theme_palette)  # deleted with the tray menu
-        menu.setTitle(tr("tray_local_menu"))
-        menu.setIcon(line_icon("chip", self._menu_icon_color()))
+        # Its letter "e" works like the others; the entries inside have none.
+        menu, self._local_menu_action = self._add_submenu(tray_menu, "tray_local_menu", "e", "chip")
         status = menu.addAction("")
         assert status is not None
         status.setEnabled(False)
@@ -486,12 +449,6 @@ class TrayController(QObject):
             actions[key] = action
         self._local_actions = actions
         self._local_menu = menu
-        tray_menu.addSeparator()
-        menu_action = tray_menu.addMenu(menu)
-        assert menu_action is not None
-        # Its letter takes the submenu arrow's place (the tray menu shows no arrows).
-        tray_menu.register_badge("e", menu_action)
-        self._local_menu_action = menu_action
 
     def _refresh_local_menu(self) -> None:
         """Follow the engine's status and the saved settings."""

@@ -28,14 +28,14 @@ and **Test connection** in the last row, and a status line in between.
   Custom profiles. Choose a matching profile explicitly or select **No key needed**.
   Editing the server scheme, hostname or effective port clears a credential selection.
   A path edit on the same origin preserves the choice. A tray switch uses the saved
-  custom address even when the form contains unsaved edits. The URL is stored separately
+  custom address. The URL is stored separately
   (`transcription_custom_url`, `rephrasing_custom_url`), so switching to OpenAI or
   Groq and back restores it. Entering an official URL in the field switches the
   provider accordingly.
 
-Connection tests use the current unsaved form; normal requests use the saved
-settings. Rephrasing settings apply to all entries of the Prompts tab,
-including the ✨ instruction (LivePrompt).
+Connection tests use the form as shown, also while a field is still being typed in; normal
+requests use the saved settings (the form saves itself, a text field once it is left). Rephrasing settings apply to all entries of the Prompts tab,
+including the ✨ voice command (LivePrompt).
 
 Both model dropdowns show suggestions only for the endpoint's provider and are
 directly editable: select a suggestion using the arrow or type your own model
@@ -75,8 +75,8 @@ parameters. See the
 
 Renaming a profile keeps its selections. Removing an explicitly chosen profile
 returns that section to the automatic choice. Empty keys are allowed while
-entering profiles, but cannot make requests. Every profile must have a name before
-settings can be saved.
+entering profiles, but cannot make requests. A profile without a name takes the
+name of its provider. Removing a stored key asks first.
 
 Existing inline transcription and rephrasing keys are migrated on startup into
 named profiles with stable IDs. Identical keys for the same provider share one
@@ -85,7 +85,7 @@ fields are removed from the saved config.
 
 ## Optional Groq rotation
 
-Enable **Rotate Groq keys for transcription** in the API Keys tab and save. The
+Enable **Rotate Groq keys for transcription** in the API Keys tab. The
 first request uses the transcription key in use (automatic or chosen); subsequent
 requests cycle through all distinct, nonempty Groq keys in table order. Duplicate
 key values and invalid header values are skipped. Rotation is disabled by default
@@ -100,7 +100,7 @@ requests therefore use A, B, A, B even if all backups stay idle. In-flight worke
 keep their own credential snapshots.
 Changing the key in use or the key pool restarts the cycle at that key.
 
-The transcription connection test uses the current form, including unsaved edits
+The transcription connection test uses the form as shown, including edits not saved yet
 to the rotation switch, key selection and profiles. When the effective keys match
 the saved settings, tests and recordings share the same rotation and rate limit
 deadlines. Testing different keys uses a separate rotation until the settings are

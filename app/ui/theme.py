@@ -421,6 +421,8 @@ QPushButton {
 QPushButton:hover { background: %(hover)s; color: %(text)s; border-color: %(field_border)s; }
 QPushButton:pressed { background: %(panel2)s; }
 QPushButton#save_button { min-width: 110px; padding: 7px 18px; }
+QLabel#save_state_label { color: %(muted)s; font-size: 9pt; }
+QLabel#save_state_label[problem="true"] { color: %(danger)s; }
 QFrame#footer { background: %(panel)s; border: none; border-top: 1px solid %(border)s; }
 QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     selection-background-color: %(selection)s; selection-color: %(text)s;

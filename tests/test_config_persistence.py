@@ -44,22 +44,6 @@ def test_a_briefly_locked_file_is_retried_and_a_lasting_lock_is_reported(store, 
     assert not os.path.exists(store.config_file + ".tmp")
 
 
-def test_unsaved_settings_edits_are_written_with_their_saved_values(store, qapp):
-    from app.audio.store import RecordingStore
-    from app.context import AppContext
-
-    ctx = AppContext(store, RecordingStore(os.path.dirname(store.config_file)))
-    ctx.config["ui_language"] = "fr"  # an edit in the open settings form, not saved yet
-    ctx.set_unsaved_values(lambda: {"ui_language": "en"})
-    ctx.config["input_device_name"] = "USB mic"  # e.g. picked in the palette, saved at once
-    assert ctx.save_config() is True
-    stored = json.loads(Path(store.config_file).read_text(encoding="utf-8"))
-    assert stored["ui_language"] == "en" and stored["input_device_name"] == "USB mic"
-    # The form's own Save writes its edits.
-    assert ctx.save_config(with_unsaved_edits=True) is True
-    assert json.loads(Path(store.config_file).read_text(encoding="utf-8"))["ui_language"] == "fr"
-
-
 def test_a_custom_endpoint_never_falls_back_to_another_servers_key():
     config = {
         "api_endpoint": "http://server-b.local/v1/audio/transcriptions",

@@ -217,11 +217,13 @@ PROMPT = "prompt"
 INSTRUCTION = "instruction"
 
 DEFAULT_INSTRUCTION_CAPTIONS = {
-    "en": "✨ Instruction",
-    "de": "✨ Anweisung",
-    "es": "✨ Instrucción",
-    "fr": "✨ Instruction",
+    "en": "✨ Voice command",
+    "de": "✨ Sprachbefehl",
+    "es": "✨ Comando de voz",
+    "fr": "✨ Commande vocale",
 }
+#: Earlier default captions; a saved one counts as unedited and is replaced on load.
+PREVIOUS_INSTRUCTION_CAPTIONS = ("✨ Instruction", "✨ Anweisung", "✨ Instrucción")
 DEFAULT_TRIGGER_WORDS = "prompt, "
 DEFAULT_TRIGGER_SCAN_DEPTH = 5
 _SCAN_DEPTH_RANGE = (1, 99)
@@ -306,6 +308,16 @@ def localize_unedited_entry(entry: Dict[str, Any], lang_code: str) -> None:
     for field, defaults in fields:
         if _is_known_default_prompt(defaults, entry.get(field, "")):
             entry[field] = _default_prompt_for(defaults, lang_code)
+
+
+def update_default_instruction_caption(entries: Any, lang_code: str) -> bool:
+    """Give an instruction entry with an earlier default caption the current one; True if one changed."""
+    changed = False
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and entry.get("kind") == INSTRUCTION and entry.get("caption") in PREVIOUS_INSTRUCTION_CAPTIONS:
+            entry["caption"] = _default_prompt_for(DEFAULT_INSTRUCTION_CAPTIONS, lang_code)
+            changed = True
+    return changed
 
 
 def _scan_depth(value: Any) -> int:

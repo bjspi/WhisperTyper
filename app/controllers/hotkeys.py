@@ -73,6 +73,7 @@ class HotkeyController(QObject):
         self._capture_widget: Optional[QLineEdit] = None
         self._capture_button: Optional[QPushButton] = None
         self._captured_keys: Set[str] = set()
+        self._text_before_capture = ""
         self._capture_text.connect(self._apply_captured_text)
         self._capture_finished.connect(self.finish_capture)
 
@@ -311,6 +312,7 @@ class HotkeyController(QObject):
         self._permissions.warn('input_monitoring')
         self._capture_widget = target
         self._capture_button = button
+        self._text_before_capture = target.text()
         button.setText(self._ctx.tr("hotkey_listening_button"))
         button.setEnabled(False)
         self._captured_keys = set()
@@ -410,6 +412,7 @@ class HotkeyController(QObject):
         ``start_capture`` stops every global listener so the keys pressed for capture are not
         also fired as hotkeys. If the capture is abandoned (e.g. the settings window is closed
         before a key is pressed), this restarts them; otherwise all hotkeys would stay dead.
+        The field shows its hotkey again instead of a half-pressed one.
         """
         if not self.capturing:
             return
@@ -419,5 +422,7 @@ class HotkeyController(QObject):
             except Exception:
                 pass
             self._capture_listener = None
+        if self._capture_widget:
+            self._capture_widget.setText(self._text_before_capture)
         logging.info("Hotkey capture aborted; restoring global hotkey listeners.")
         self.finish_capture()

@@ -247,12 +247,6 @@ class ModernChrome(SettingsWindowBase):
             self._nav.setRowHidden(index, not shown)
         self._refresh_api_state()  # the quality fallback section depends on the provider as well
 
-    def _reveal_page(self, page: QWidget) -> None:
-        """Open ``page``, switching expert mode on if it is hidden with it (a problem there needs fixing)."""
-        if not self.tabs.isTabVisible(self.tabs.indexOf(page)):
-            self.expert_mode_checkbox.setChecked(True)
-        self.tabs.setCurrentWidget(page)
-
     # --- Navigation ---------------------------------------------------------------------
     def _on_nav_row_changed(self, row: int) -> None:
         """Show the page of the clicked sidebar entry."""

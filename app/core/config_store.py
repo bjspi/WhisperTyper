@@ -31,6 +31,7 @@ from app.core.prompts import (
     default_instruction_entry,
     first_start_transformations,
     transformation_entry,
+    update_default_instruction_caption,
     updated_default_transcription_prompt,
 )
 from app.core.textutil import demojibake
@@ -270,6 +271,9 @@ class ConfigStore:
         updated_prompt = updated_default_transcription_prompt(cfg.get("prompt", ""))
         if updated_prompt is not None:
             cfg["prompt"] = updated_prompt
+            changed = True
+
+        if update_default_instruction_caption(cfg.get("post_rephrasing_entries"), cfg.get("ui_language", "en")):
             changed = True
 
         # Check if input_language is a display name and convert to code

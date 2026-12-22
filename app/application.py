@@ -203,12 +203,10 @@ class WhisperTyperApp(QObject):
         self.local_engine.apply_config()
 
     def _on_settings_saved(self) -> None:
-        """Apply a saved form to the running components."""
+        """Apply changed settings to the running components."""
         self.recording.apply_settings()
         self.sound_player.set_enabled(bool(self.ctx.config.get("play_sounds", True)))
         self.pipeline.reload_replacements()
-        if self.ctx.last_save_ok:  # A failed write was already reported by the settings window.
-            self.ctx.notifier.show(self.ctx.tr("settings_saved_message", hotkey=self.ctx.config["hotkey"]), BALLOON_SHORT_MS)
         self.tray.set_tooltip(self.ctx.tr("tray_ready_tooltip", hotkey=self.ctx.config["hotkey"]))
         self.apply_logging_configuration()
         set_ip_family(self.ctx.config.get("network_ip_family", "auto"))
@@ -259,6 +257,7 @@ class WhisperTyperApp(QObject):
         """Stop producers, then let Qt dispatch pending completions until the last reader leaves."""
         if self._closing:
             return
+        self.settings.flush_edits()
         self._closing = True
         self.pipeline.shutdown()
         self.tray.cancel_preflight()

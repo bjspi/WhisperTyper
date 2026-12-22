@@ -81,7 +81,7 @@ class SettingsWindowBase(QWidget):
     about_action: QAction
     github_action: QAction
     tabs: QTabWidget
-    save_button: QPushButton
+    save_state_label: QLabel
     footer_row: QHBoxLayout
     transcription_tab: QWidget
     post_rephrasing_tab: QWidget

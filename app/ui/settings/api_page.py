@@ -42,7 +42,6 @@ from app.core.models import (
     rephrasing_supports_temperature,
 )
 from app.core.textutil import clean_model_name, estimate_tokens
-from app.ui import message_dialog
 from app.ui.local_engine_tab import status_text
 from app.ui.settings.base import SettingsWindowBase
 from app.ui.settings.widgets import show_temperature_support
@@ -195,8 +194,8 @@ class ApiPage(SettingsWindowBase):
         """Switch transcription to ``provider`` (from the tray menu) and save only this switch.
 
         The form follows as if the provider had been picked in its selector (URL, matching model;
-        "Local" turns the engine on, installing its packages if needed), so a later Save keeps the
-        switch; the form's other unsaved edits stay unsaved. False when the switch did not happen
+        "Local" turns the engine on, installing its packages if needed), so the next save keeps the
+        switch. False when the switch did not happen
         (the package installation was declined).
         """
         widgets = self._task_widgets("transcription")
@@ -422,9 +421,10 @@ class ApiPage(SettingsWindowBase):
         widgets.key_add.setVisible(profile is None)
 
     def _collect_validation_warnings(self, model_raw: str) -> List[str]:
-        """Translated hints about the current form (saving proceeds regardless)."""
+        """Translated hints about the current form (they do not keep it from being saved)."""
         warnings: List[str] = []
-        warning_key = key_format_warning(provider_for_url(self.api_endpoint_input.text()), self._ui_api_key("transcription"))
+        key = self._ui_api_key("transcription")  # a missing one is marked at its field
+        warning_key = key_format_warning(provider_for_url(self.api_endpoint_input.text()), key) if key else None
         if warning_key:
             warnings.append(self.translator.tr(warning_key))
         limit = prompt_token_limit(model_raw)
@@ -432,19 +432,9 @@ class ApiPage(SettingsWindowBase):
             warnings.append(self.translator.tr("validation_prompt_too_long", limit=limit))
         return warnings
 
-    def _save_api_settings(self) -> bool:
-        """Store profiles, key choices, custom URLs and models; False (nothing stored) if a profile lacks a name."""
+    def _save_api_settings(self) -> None:
+        """Store profiles, key choices, custom URLs and models."""
         profiles = self._api_keys_tab.profiles()
-        if any(not profile["name"] for profile in profiles):
-            message_dialog.inform(
-                self,
-                self.translator.tr("tab_api_keys"),
-                self.translator.tr("api_key_name_required"),
-                self.translator.tr("ok_button"),
-                message_dialog.WARNING,
-            )
-            self.tabs.setCurrentWidget(self._api_keys_tab)
-            return False
         self.config["rephrasing_enabled"] = rephrasing_enabled(self._form_api_config())
         self.config["api_key_profiles"] = profiles
         self.config["groq_key_rotation"] = self._api_keys_tab.groq_rotation.isChecked()
@@ -463,4 +453,3 @@ class ApiPage(SettingsWindowBase):
             self.config[widgets.model_field] = widgets.model.currentText().strip()
             self._key_choice_open[task] = False
         self._refresh_api_state()
-        return True

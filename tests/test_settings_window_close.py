@@ -1,16 +1,17 @@
-"""Closing the settings window without Save: live-mirrored edits are dropped, only the size is persisted."""
+"""The settings save themselves: choices soon, typed text once its field is left, the rest when the window closes."""
 
 from __future__ import annotations
 
-import copy
 import json
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 pytest.importorskip("PyQt6.QtWidgets")
+
+from PyQt6.QtTest import QTest  # noqa: E402
 
 from app.ui.settings.modern_chrome import CHROME_WIDTH  # noqa: E402
 
@@ -30,61 +31,97 @@ def on_disk(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_closing_without_save_drops_prompt_edits_and_leaves_the_file_alone(make_window):
+def wait_for_save(window, qapp):
+    deadline = time.monotonic() + 5
+    while window._autosave._pending and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+
+
+def test_a_choice_is_saved_without_a_button_and_only_when_it_changed_something(make_window, qapp):
+    window, path = make_window(play_sounds=True)
+    saved = Mock()
+    window.saved.connect(saved)
+    window.play_sounds_checkbox.click()
+    wait_for_save(window, qapp)
+    assert on_disk(path)["play_sounds"] is False
+    assert window.save_state_label.text() == window.translator.tr("settings_saved_state")
+    saved.assert_called_once()
+
+    window.post_rp_list.setCurrentRow(window.post_rp_list.count() - 1)  # Reloads the editor, changes nothing.
+    wait_for_save(window, qapp)
+    window.close()
+    saved.assert_called_once()
+
+
+def test_half_typed_text_is_saved_only_after_leaving_the_field(make_window, qapp):
+    window, path = make_window(proxy_url="")
+    field = window.proxy_url_input
+    window.tabs.setCurrentWidget(window.general_tab)
+    window.show()
+    window.activateWindow()
+    field.setFocus()
+    qapp.processEvents()
+    assert qapp.focusWidget() is field
+    QTest.keyClicks(field, "http://proxy")
+    assert not window._autosave._timer.isActive() and on_disk(path)["proxy_url"] == ""
+    window.expert_mode_checkbox.setFocus()
+    wait_for_save(window, qapp)
+    assert on_disk(path)["proxy_url"] == "http://proxy"
+
+
+def test_closing_saves_what_is_still_waiting(make_window):
     window, path = make_window()
-    before = on_disk(path)
-    saved_entries = copy.deepcopy(window.config["post_rephrasing_entries"])
-    count = window.post_rp_list.count()
     window.post_rp_add_btn.click()
-    window.post_rp_caption_edit.setText("Unsaved caption")
-    window._sync_transformations_to_config()
-    assert window.config["post_rephrasing_entries"] != saved_entries  # mirrored live for the palettes
-    window.close()
-    after = on_disk(path)
-    # The stored width leaves out the sidebar: it is the width of the pages.
-    assert after["window_width"] == window.width() - CHROME_WIDTH
-    assert after["window_height"] == window.height()
-    assert {k: v for k, v in after.items() if k not in ("window_width", "window_height")} == {
-        k: v for k, v in before.items() if k not in ("window_width", "window_height")
-    }
-    assert window.config["post_rephrasing_entries"] == saved_entries
-    assert window.post_rp_list.count() == count
-    assert all("Unsaved caption" != entry.get("caption") for entry in window._transformations.entries())
-
-
-def test_closing_without_save_drops_edits_to_an_existing_prompt(make_window):
-    """Regression: typing in an existing prompt survived Close and was stored by the next Save."""
-    window, path = make_window()
-    saved_caption = window.config["post_rephrasing_entries"][0]["caption"]
-    window.post_rp_list.setCurrentRow(0)
-    window.post_rp_caption_edit.setText("Unsaved caption")
-    window.close()
-    with patch.object(window, "_collect_validation_warnings", return_value=[]):
-        window.save_settings()
-    assert on_disk(path)["post_rephrasing_entries"][0]["caption"] == saved_caption
-
-
-def test_closing_without_save_restores_the_ui_language(make_window):
-    window, path = make_window()
+    window.post_rp_caption_edit.setText("New caption")
     window.ui_language_selector.setCurrentIndex(window.ui_language_selector.findData("de"))
-    assert window.config["ui_language"] == "de" and window.translator.language == "de"
     window.close()
-    assert window.config["ui_language"] == "en" and window.translator.language == "en"
-    assert window.ui_language_selector.currentData() == "en"
-    assert window.windowTitle() == window.translator.tr("window_title")
-    assert on_disk(path)["ui_language"] == "en"
+    saved = on_disk(path)
+    assert saved["post_rephrasing_entries"][-1]["caption"] == "New caption"
+    assert saved["ui_language"] == "de"
+    # The stored width leaves out the sidebar: it is the width of the pages.
+    assert saved["window_width"] == window.width() - CHROME_WIDTH and saved["window_height"] == window.height()
 
 
-def test_save_makes_the_edits_the_new_baseline_for_a_later_close(make_window):
-    window, path = make_window()
-    window.post_rp_add_btn.click()
-    window.post_rp_caption_edit.setText("Kept caption")
-    with patch.object(window, "_collect_validation_warnings", return_value=[]):
+def test_unusable_edits_keep_the_saved_value_and_are_named_while_the_rest_is_saved(make_window, monkeypatch):
+    window, path = make_window(replacements_rules="croc ; Groq", hotkey="<f9>")
+    dialog = Mock()
+    monkeypatch.setattr("app.ui.message_dialog.inform", dialog)
+    window._replacements_tab.editor.setPlainText("valid ; rule\nbroken")
+    window.hotkey_display.setText("<ctrl>+c")
+    window.play_sounds_checkbox.setChecked(False)
+    window.save_settings()
+    saved = on_disk(path)
+    assert saved["replacements_rules"] == "croc ; Groq" and saved["hotkey"] == "<f9>" and saved["play_sounds"] is False
+    assert window.hotkey_display.text() == "<f9>"
+    dialog.assert_called_once()
+    assert window.save_state_label.property("problem") is True and "2" in window.save_state_label.text()
+
+
+def test_a_failed_write_is_named_and_tried_again_by_the_next_save(make_window):
+    window, path = make_window(play_sounds=True)
+    window.play_sounds_checkbox.setChecked(False)
+    with patch.object(window.ctx._store, "save", return_value=False):
         window.save_settings()
-    window.close()
-    captions = [entry["caption"] for entry in on_disk(path)["post_rephrasing_entries"]]
-    assert "Kept caption" in captions
-    assert "Kept caption" in [entry["caption"] for entry in window.config["post_rephrasing_entries"]]
+    assert window.save_state_label.property("problem") is True and on_disk(path)["play_sounds"] is True
+    window.save_settings()
+    assert on_disk(path)["play_sounds"] is False and window.save_state_label.property("problem") is False
+
+
+def test_removing_a_written_prompt_or_key_asks_first(make_window, monkeypatch):
+    window, _path = make_window()
+    answer = Mock(return_value=False)
+    monkeypatch.setattr("app.ui.message_dialog.ask", answer)
+    window.post_rp_add_btn.click()
+    window.post_rp_text_edit.setPlainText("Translate")
+    prompts, keys = window.post_rp_list.count(), window._api_keys_tab.table
+    keys.selectRow(0)
+    for confirmed in (False, True):
+        answer.return_value = confirmed
+        window.post_rp_remove_btn.click()
+        window._api_keys_tab.remove_button.click()
+        assert window.post_rp_list.count() == prompts - confirmed and keys.rowCount() == 1 - confirmed
+    assert answer.call_count == 4
 
 
 def test_save_normalizes_palette_languages_and_keeps_the_palette_pick(make_window):

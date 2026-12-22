@@ -137,7 +137,7 @@ def main() -> int:
     from PyQt6.QtCore import QPoint, Qt, QTimer
     from PyQt6.QtGui import QColor, QCursor, QFont, QFontDatabase
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QStyle, QStyleOptionComboBox
+    from PyQt6.QtWidgets import QApplication, QComboBox, QLabel, QLineEdit, QMenu, QStyle, QStyleOptionComboBox
 
     from app.bootstrap import configure_base_logging
 
@@ -253,6 +253,14 @@ def main() -> int:
         delivery = Delivery(mode, None, "", "", "", prompt, automatic, False, dict(wt.ctx.config), wt.pipeline.replacement_rules)
         wt.pipeline.on_transcription_finished(text, delivery, OperationTiming("probe"))
 
+    def remove_key(tab: Any) -> None:
+        """Remove the selected key and confirm the question."""
+        with patch("app.ui.api_keys.message_dialog.ask", return_value=True):
+            tab.remove_button.click()
+
+    # The probes save explicitly; a timed save in between would undo their direct config changes.
+    sw._autosave._timer.setInterval(10**8)
+
     def set_instruction(**fields: Any) -> None:
         """Change the instruction (LivePrompt) entry of the live prompt list."""
         entries = wt.ctx.config["post_rephrasing_entries"]
@@ -289,7 +297,7 @@ def main() -> int:
         check("startup: tray icon visible", wt.tray.tray_icon.isVisible())
         menu_actions = [a for a in wt.tray.tray_menu.actions() if not a.isSeparator()]
         check("startup: tray menu populated", len(menu_actions) >= 9, f"{len(menu_actions)} actions")
-        transformation_actions = [a for a in menu_actions if a.data() == "p"]
+        transformation_actions = [a for menu in wt.tray.tray_menu.findChildren(QMenu) for a in menu.actions() if a.data() == "p"]
         check("startup: transformation templates tray action", len(transformation_actions) == 1)
         if transformation_actions:
             transformation_actions[0].trigger()
@@ -673,7 +681,7 @@ def main() -> int:
             "resize: key editor stays within its table row",
             table.cellWidget(0, 2).geometry().bottom() <= table.visualRect(table.model().index(0, 2)).bottom(),
         )
-        check("resize: save button stays in the window", sw.save_button.mapTo(sw, QPoint(0, sw.save_button.height())).y() <= sw.height())
+        check("resize: save state stays in the window", sw.save_state_label.mapTo(sw, QPoint(0, sw.save_state_label.height())).y() <= sw.height())
         sw.resize(original_size)
         sw.tabs.setCurrentWidget(sw.transcription_tab)
         qapp.processEvents()
@@ -771,7 +779,7 @@ def main() -> int:
             and sw._ui_api_key("transcription") == "gsk-smoke-a",
         )
         table.selectRow(openai_row)
-        tab.remove_button.click()
+        remove_key(tab)
         sw.rephrasing_provider_selector.setCurrentIndex(sw.rephrasing_provider_selector.findData("groq"))
         sw.rephrasing_key_choose_button.click()
         sw.rephrasing_key_profile_selector.setCurrentIndex(sw.rephrasing_key_profile_selector.findData(ids[1]))
@@ -819,13 +827,13 @@ def main() -> int:
             and persisted["rephrasing_custom_url"] == f"http://127.0.0.1:{port}/v1/chat/completions",
         )
         table.selectRow(1)
-        tab.remove_button.click()
+        remove_key(tab)
         check(
             "keys: deleting the automatic key moves on to the next usable one",
             sw._ui_api_key("transcription") == "gsk-smoke-b" and sw.rephrasing_key_profile_selector.currentData() == ids[1],
         )
         table.selectRow(1)
-        tab.remove_button.click()
+        remove_key(tab)
         sw.api_endpoint_input.setText(f"http://127.0.0.1:{port}/v1/audio/transcriptions")
         sw.rephrasing_api_url_input.setText(f"http://127.0.0.1:{port}/v1/chat/completions")
         sw.transcription_key_profile_selector.setCurrentIndex(sw.transcription_key_profile_selector.findData(original_selection[0]))
@@ -882,7 +890,7 @@ def main() -> int:
         check("keys: rephrasing provider change does not alter transcription", sw._ui_api_key("transcription") == "")
         for row in range(table.rowCount() - 1, original_count - 1, -1):
             table.selectRow(row)
-            tab.remove_button.click()
+            remove_key(tab)
         check("keys: removing all Groq profiles leaves no key", sw._ui_api_key("rephrasing") == "")
         wt.ctx.config["transcription_key_profile_id"] = saved_transcription
         sw.api_endpoint_input.setText(wt.ctx.config["api_endpoint"])
@@ -1145,15 +1153,12 @@ def main() -> int:
             route("Krog", "clipboard")
             check("replacements: disabled corrections leave text untouched", output.call_args.args[0] == "Krog")
         tab.editor.setPlainText("valid ; rule\nbroken")
-        with patch("app.ui.settings.window.message_dialog.inform") as warning:
-            sw.save_settings()
+        sw.save_settings()
         check(
             "replacements: invalid edits show their line and preserve saved rules",
-            warning.call_count == 1
-            and "2" in warning.call_args.args[2]
+            "2" in sw.save_state_label.text()
             and wt.ctx.config["replacements_rules"] == raw
-            and wt.pipeline.replacement_rules.term_count == 4
-            and sw.tabs.currentWidget() is tab,
+            and wt.pipeline.replacement_rules.term_count == 4,
         )
         tab.editor.clear()
         tab.enabled.setChecked(True)

@@ -174,6 +174,7 @@ class GeneralPage(SettingsWindowBase):
         self._maybe_swap_default_prompts(lang_code)
         self.translator.set_language(lang_code)
         self.config["ui_language"] = lang_code
+        self.ctx.save_config_keys("ui_language")
         self.retranslate_ui()
 
     def _maybe_swap_default_prompts(self, new_lang_code: str) -> None:

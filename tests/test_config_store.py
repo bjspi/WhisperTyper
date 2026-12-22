@@ -154,7 +154,7 @@ class TestMigrations:
         instruction, template = config["post_rephrasing_entries"]
         assert instruction == {
             "kind": "instruction",
-            "caption": "\u2728 Instruction",
+            "caption": "\u2728 Voice command",
             "text": "My own instruction prompt",
             # A switched-off LivePrompt keeps the entry usable by click; only the trigger word is off.
             "show_during_recording": False,

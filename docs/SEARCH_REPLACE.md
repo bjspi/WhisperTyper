@@ -1,11 +1,11 @@
 # Search and replace
 
 The **Replacements** settings tab edits corrections applied once to every usable
-transcript, before the trigger words of the ✨ instruction (LivePrompt) are checked
+transcript, before the trigger words of the ✨ voice command (LivePrompt) are checked
 and before any rephrasing. Microphone, file and batch transcriptions share this path.
 Rephrasing output and text selected for the rephrase window are not corrected again.
 
-Enable/disable corrections with the checkbox; save settings to activate edits.
+Enable/disable corrections with the checkbox; edits apply once the editor is left.
 The editor colors search terms blue, replacement text green and the optional
 fixed-spelling field orange. Highlighting follows the theme and preserves plain text.
 There are no initial rules. Use one rule per line:
@@ -29,10 +29,11 @@ Search terms are literal, including regex punctuation. Longer matching terms
 win. A repeated search term belongs to its last rule. Replacements are not fed
 back into the search, preventing cascades such as `a → b → c`.
 
-Malformed rules block Save and show their line number. Existing rules stay active.
+Malformed rules are not saved: the footer shows their line number and the existing rules
+stay active. Other settings are saved as usual.
 If rules in a manually edited config are malformed at startup, corrections are
 skipped until repaired; the editor retains the text. Rules compile on startup or
-Save, not during transcription. No dependencies, model migrations or extra HTTP
+when they are saved, not during transcription. No dependencies, model migrations or extra HTTP
 requests are introduced.
 
 The asynchronous `replacements_check` INFO record includes the operation ID,

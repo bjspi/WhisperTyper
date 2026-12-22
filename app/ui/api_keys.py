@@ -23,10 +23,11 @@ from PyQt6.QtWidgets import (
 
 from app.core.api_keys import PROVIDER_NAMES, masked_api_key
 from app.core.i18n import TranslationManager
+from app.ui import message_dialog
 
 
 class ApiKeysTab(QWidget):
-    """Keep unsaved profiles in the table and notify the task selectors of edits."""
+    """Edit the profiles in a table and notify the task selectors of edits."""
 
     profiles_changed = pyqtSignal()
 
@@ -61,7 +62,7 @@ class ApiKeysTab(QWidget):
         layout.addLayout(buttons)
         for profile in profiles:
             self._append_profile(profile)
-        self.table.itemChanged.connect(lambda _item: self.profiles_changed.emit())
+        self.table.itemChanged.connect(self._on_name_edited)
         self.table.itemSelectionChanged.connect(lambda: self.remove_button.setEnabled(self.table.currentRow() >= 0))
         self.add_button.clicked.connect(self._add_profile)
         self.remove_button.clicked.connect(self._remove_profile)
@@ -120,6 +121,13 @@ class ApiKeysTab(QWidget):
         secret.textChanged.connect(lambda _text: self.profiles_changed.emit())
         self.table.blockSignals(False)
 
+    def _on_name_edited(self, item: QTableWidgetItem) -> None:
+        """A cleared name becomes the provider's: every profile needs one to be told apart."""
+        if not item.text().strip():
+            item.setText(PROVIDER_NAMES[self.profiles()[item.row()]["provider"]])  # reports itself
+            return
+        self.profiles_changed.emit()
+
     def _add_profile(self) -> None:
         """Create a named empty profile for the user to fill in."""
         self._append_profile({"id": uuid.uuid4().hex, "name": f"OpenAI {self.table.rowCount() + 1}", "provider": "openai", "key": ""})
@@ -128,10 +136,18 @@ class ApiKeysTab(QWidget):
         self.profiles_changed.emit()
 
     def _remove_profile(self) -> None:
-        """Remove the selected row; existing task selections will become unselected."""
-        if self.table.currentRow() >= 0:
-            self.table.removeRow(self.table.currentRow())
-            self.profiles_changed.emit()
+        """Remove the selected row (a stored key only after a question); task selections of it become unselected."""
+        row = self.table.currentRow()
+        if row < 0:
+            return
+        profile, tr = self.profiles()[row], self.translator.tr
+        if profile["key"] and not message_dialog.ask(
+            self.window(), tr("api_key_remove_title", name=profile["name"]), tr("remove_permanent_text"),
+            tr("remove_confirm_button"), tr("dialog_cancel_button"), message_dialog.WARNING,
+        ):
+            return
+        self.table.removeRow(row)
+        self.profiles_changed.emit()
 
     def retranslate_ui(self) -> None:
         """Translate labels without changing profile names or revealing credentials."""

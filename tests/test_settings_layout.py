@@ -65,9 +65,11 @@ def test_rephrasing_can_be_reenabled_after_loading_off(settings_window):
     window = settings_window(rephrasing_enabled=False)
     prompts_page = window.tabs.indexOf(window.post_rephrasing_tab)
     assert window.rephrasing_provider_selector.currentData() == "off" and window._nav.isRowHidden(prompts_page)
-    assert window._save_api_settings() and window.config["rephrasing_enabled"] is False
+    window.save_settings()
+    assert window.config["rephrasing_enabled"] is False
     window.rephrasing_provider_selector.setCurrentIndex(1)
-    assert window._save_api_settings() and window.config["rephrasing_enabled"] is True
+    window.save_settings()
+    assert window.config["rephrasing_enabled"] is True
 
 
 def test_the_sidebar_mirrors_the_pages(window):
@@ -188,11 +190,3 @@ def test_switching_expert_mode_off_leaves_a_hidden_page_for_a_visible_one(settin
     assert window.tabs.isTabVisible(window.tabs.currentIndex())
     assert window._nav.currentRow() == window.tabs.currentIndex()
     assert window._page_title.text() == window.tabs.tabText(window.tabs.currentIndex())
-
-
-def test_invalid_rules_on_a_hidden_page_switch_expert_mode_on_to_show_them(settings_window, monkeypatch):
-    window = settings_window(expert_mode=False)
-    monkeypatch.setattr("app.ui.message_dialog.inform", Mock())
-    window._replacements_tab.editor.setPlainText("only one field")
-    window.save_settings()
-    assert window.expert_mode_checkbox.isChecked() and window.tabs.currentWidget() is window._replacements_tab

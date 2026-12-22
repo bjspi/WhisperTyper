@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QApplication
@@ -74,8 +74,6 @@ class AppContext(QObject):
         self.config, migrated = store.load()
         #: Problems repaired while loading; the app logs them once file logging runs.
         self.config_warnings: List[str] = list(getattr(store, "load_warnings", []))
-        #: Saved values of keys the open settings form holds unsaved edits of (see ``set_unsaved_values``).
-        self._unsaved_values: Optional[Callable[[], Mapping[str, Any]]] = None
         #: Whether the last full save reached the disk.
         self.last_save_ok = True
         if migrated:
@@ -101,31 +99,12 @@ class AppContext(QObject):
         else:
             self.recordings.prune(minutes * 60, keep_newest=not startup)
 
-    def set_unsaved_values(self, provider: Optional[Callable[[], Mapping[str, Any]]]) -> None:
-        """Register the settings form's unsaved edits: ``provider`` returns their saved values.
-
-        The form mirrors some edits (prompts, UI language) into the live config before its Save.
-        A save from elsewhere (microphone picked in the palette, …) writes the saved values of
-        those keys instead, so closing the form without saving really discards the edits.
-        """
-        self._unsaved_values = provider
-
-    def save_config(self, *, with_unsaved_edits: bool = False, notify: bool = True) -> bool:
-        """Persist the current configuration; False when writing failed.
-
-        ``with_unsaved_edits`` is the settings form's own Save. A failed write is shown in a
-        warning balloon unless ``notify`` is off (the caller reports it itself).
-        """
-        config = self.config
-        if not with_unsaved_edits and self._unsaved_values is not None:
-            saved = self._unsaved_values()
-            if saved:
-                config = {**self.config, **saved}
-        ok = bool(self._store.save(config))
-        self.last_save_ok = ok
-        if not ok and notify:
+    def save_config(self) -> bool:
+        """Persist the current configuration; a failed write is shown in a warning balloon and returns False."""
+        self.last_save_ok = bool(self._store.save(self.config))
+        if not self.last_save_ok:
             self._report_save_failure()
-        return ok
+        return self.last_save_ok
 
     def save_error(self) -> str:
         """Why the last save failed."""
@@ -137,8 +116,7 @@ class AppContext(QObject):
     def save_config_keys(self, *keys: str) -> None:
         """Persist only ``keys`` of the current configuration; the file keeps its other values.
 
-        For values that apply at once (window size, colour theme) while the settings form may
-        still hold unsaved edits mirrored into the live config. An unreadable file (e.g. a typo
+        For values that apply at once (window size, colour theme). An unreadable file (e.g. a typo
         from editing it by hand) is left as it is, instead of being replaced by the defaults.
         """
         if self._store.read_existing() is None:

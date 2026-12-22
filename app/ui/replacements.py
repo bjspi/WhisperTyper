@@ -36,7 +36,7 @@ class ReplacementsHighlighter(QSyntaxHighlighter):
 
 
 class ReplacementsTab(QWidget):
-    """Edit the complete rule list; the main Save action validates and applies it."""
+    """Edit the complete rule list; only valid rules are saved (see ``SettingsWindow.save_settings``)."""
 
     def __init__(self, raw: str, enabled: bool, translator: TranslationManager, parent: Optional[QWidget] = None) -> None:
         """Build a compact page whose rule editor shrinks with the window."""

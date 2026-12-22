@@ -144,7 +144,7 @@ def settings_window(qapp, tmp_path: Path, delete_windows_after_test, monkeypatch
         window = SettingsWindow(
             ctx,
             recording=Mock(selectable_input_devices=Mock(return_value=[])),
-            hotkeys=Mock(),
+            hotkeys=Mock(capturing=False),
             files=Mock(log_file_exists=Mock(return_value=False)),
             quit_app=Mock(),
         )

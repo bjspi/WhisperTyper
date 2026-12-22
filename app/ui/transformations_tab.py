@@ -33,6 +33,7 @@ from app.core.prompts import (
     localize_unedited_entry,
     transformation_entry,
 )
+from app.ui import message_dialog
 
 _ENTRY_ID = Qt.ItemDataRole.UserRole
 #: Pages of the options stack.
@@ -125,23 +126,6 @@ class TransformationsEditor(QObject):
         self._load_editor(None)
         if self.list.count():
             self.list.setCurrentRow(0)
-
-    def load(self, entries: Any) -> None:
-        """Replace everything shown with ``entries`` (the saved ones, when unsaved edits are dropped)."""
-        self._loading = True
-        self.list.clear()
-        self._entries = {}
-        self._current_id = None
-        self._loading = False
-        for entry in load_transformations(entries):
-            self._entries[uuid.uuid4().hex] = entry
-        for entry_id in self._entries:
-            self._append_item(entry_id)
-        self._load_editor(None)
-        if self.list.count():
-            self.list.setCurrentRow(0)  # loads the editor and emits ``changed``
-        else:
-            self.changed.emit()
 
     def entry(self, entry_id: str) -> Optional[Dict[str, Any]]:
         """The entry with this list item ID (for painting its row), or None."""
@@ -342,10 +326,17 @@ class TransformationsEditor(QObject):
         self.changed.emit()
 
     def _remove(self) -> None:
-        """Delete the selected template and select its neighbour."""
+        """Delete the selected template (a written one only after a question) and select its neighbour."""
         row = self.list.currentRow()
         item = self.list.item(row) if row >= 0 else None
         if item is None or self._entries[str(item.data(_ENTRY_ID))]["kind"] == INSTRUCTION:
+            return
+        self._commit_editor()
+        entry, tr = self._entries[str(item.data(_ENTRY_ID))], self.translator.tr
+        if entry["text"].strip() and not message_dialog.ask(
+            self.list.window(), tr("prompt_remove_title", caption=self._label(entry)), tr("remove_permanent_text"),
+            tr("remove_confirm_button"), tr("dialog_cancel_button"), message_dialog.WARNING,
+        ):
             return
         self._loading = True
         del self._entries[str(item.data(_ENTRY_ID))]
