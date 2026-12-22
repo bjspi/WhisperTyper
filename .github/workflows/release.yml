@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a version tag (e.g. v0.5.0) runs the full CI suite and, only if it
+# Pushing a version tag (e.g. v0.5.0) runs the CI suite (without macOS, see ci.yml) and, only if it
 # passes, publishes a GitHub Release, its text written from the commits since the
 # previous release (scripts/release_notes.py), and a clean,
 # ready-to-run source ZIP (dev files stripped via .gitattributes export-ignore).
